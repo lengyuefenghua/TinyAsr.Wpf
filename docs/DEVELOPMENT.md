@@ -1,0 +1,295 @@
+# 开发与架构说明
+
+本文面向想阅读源码、二次开发或参与贡献的人。使用说明见 [USAGE.md](USAGE.md)。
+
+## 1. 技术栈与约束
+
+- **平台**：Windows 10/11 x64，.NET Framework 4.7.2，WPF（同时用到少量 WinForms 的 `NotifyIcon` 托盘）
+- **语言**：C# 7.3
+- **依赖**：仅 .NET Framework 自带程序集（`PresentationCore` / `PresentationFramework` / `WindowsBase` / `System.Windows.Forms` / `System.Drawing` / `System.Web.Extensions` / `System.Net.Http` / `System.IO.Compression`），**零 NuGet 包**
+- **原生依赖**：`native/tinyasr.dll`（x64 C API，来自 `dkaraush/tinyasr`），通过 P/Invoke 调用
+- **Wind32 互操作**：全局低级键盘钩子、`SendInput`、剪贴板、`waveIn` 录音、窗口样式与置顶定位等，集中在 `Native/` 与各 Service 中
+- **界面**：手写 XAML + `Themes/Styles.xaml`，像素方块风；所有纹理、Logo、图标由 `DrawingBrush` / `Geometry` / `System.Drawing` 代码绘制，不引入图片或字体文件
+
+## 2. 环境准备
+
+1. Windows 10 / 11 x64
+2. [.NET SDK](https://dotnet.microsoft.com/download)（仓库在 10.0.x 上验证过）
+3. [.NET Framework 4.7.2 Developer Pack](https://dotnet.microsoft.com/download/dotnet-framework/net472)
+4. Windows SDK 自带的 `PresentationFramework` 等引用由 Developer Pack 提供
+
+## 3. 构建与运行
+
+在仓库根目录执行：
+
+```powershell
+# Debug 构建
+dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Debug -p:Platform=x64
+
+# Release 构建
+dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Release -p:Platform=x64
+
+# 启动（不要用 dotnet run 启动 GUI）
+Start-Process src\TinyAsr.Wpf\bin\x64\Debug\net472\TinyAsr.Wpf.exe
+```
+
+- 构建输出目录：`src\TinyAsr.Wpf\bin\x64\<Configuration>\net472\`，其中包含 `TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config` 与 `tinyasr.dll`。
+- 发布时至少需要分发 `TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll` 三个文件。
+- 模型不随仓库分发，首次运行后在程序内下载。
+
+## 4. 目录结构
+
+```text
+TinyAsr.Wpf/
+├─ LICENSE                         GPL-3.0 全文
+├─ THIRD-PARTY-NOTICES.md         版权、第三方组件与商标声明
+├─ README.md                      项目首页
+├─ docs/
+│  ├─ USAGE.md                    用户手册
+│  └─ DEVELOPMENT.md              本文件
+├─ native/
+│  ├─ tinyasr.dll                 tinyasr C API（x64，GPL-3.0-or-later，来源提交 39021c53）
+│  └─ tinyasr.sha256              DLL 校验值
+├─ src/TinyAsr.Wpf/
+│  ├─ App.xaml(.cs)               应用入口、单实例互斥、自动提权重启、自启动静默启动、全局异常兜底
+│  ├─ MainWindow.xaml(.cs)        主窗口：标题栏、导航、状态、设置/声库/听写页
+│  ├─ MainWindow.Dictation.cs     像素声纹、录音视觉状态、识别提交、记录列表、注入
+│  ├─ MainWindow.Models.cs        声库：模型列表、下载/校验/加载、VAD 管理
+│  ├─ OverlayWindow.xaml(.cs)     悬浮识别条：红石/石头方块、方头声纹、像素聊天气泡
+│  ├─ Models/
+│  │  ├─ AppSettings.cs           用户设置读写（%AppData%\TinyAsrWpf\settings.json）
+│  │  ├─ ModelCatalog.cs          内置模型目录与下载候选地址
+│  │  ├─ ModelDownloader.cs       HTTP 下载、进度、取消、.part 清理
+│  │  └─ ModelStore.cs            模型发现、解压缓存、校验
+│  ├─ Services/
+│  │  ├─ TriggerService.cs        WH_KEYBOARD_LL 全局触发键状态机
+│  │  ├─ AudioCapture.cs          winmm waveIn 录音（16 kHz / 单声道 / 16-bit / 640 样本帧）
+│  │  ├─ AsrEngine.cs             tinyasr 会话封装（后台单线程）
+│  │  ├─ TextInjector.cs          剪贴板粘贴 / Unicode 逐字 / 仅复制
+│  │  ├─ TrayService.cs           托盘图标与右键菜单（NotifyIcon）
+│  │  └─ StartupService.cs        管理员检测、开机自启（登录任务 / HKCU Run 启动项）
+│  ├─ Native/
+│  │  ├─ TinyAsrNative.cs         tinyasr.dll P/Invoke 封装
+│  │  └─ Win32.cs                 user32 / kernel32 P/Invoke 与前台窗口信息
+│  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
+│  ├─ app.manifest                DPI 感知（PerMonitorV2）等
+│  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64）
+├─ tests/EngineSmoke/             控制台自测（engine / inject / download / commit / hud / mic）
+├─ scripts/
+│  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
+│  └─ tts-test.wav                引擎离线测试语音
+└─ design/                        当前版本的真实界面截图
+```
+
+## 5. 架构总览
+
+```text
+┌────────────────────────────── WPF UI 线程 ──────────────────────────────┐
+│ MainWindow（听写/声库/设置）   OverlayWindow（透明置顶悬浮条）  TrayService │
+│        │ 命令                           ▲ 事件 / 状态                    │
+│        ▼                                │                                │
+│  AsrEngine（命令队列）◄───────────────┘                                 │
+└────────┬────────────────────────────────────────────────────────────────┘
+         │ BlockingCollection<Action>（所有 tinyasr 调用都在引擎工作线程）
+         ▼
+   tinyasr-engine 线程：LoadFile / SessionNew / SessionPush / SessionFinish / SessionFree
+         ▲
+         │ 640 样本 float 帧（40 ms）
+   AudioCapture（waveIn 回调线程）
+```
+
+其他后台线程：
+
+- **tinyasr-keyhook**：`SetWindowsHookEx(WH_KEYBOARD_LL)` 低级键盘钩子，维护触发键状态并通过事件通知 UI；
+- **tinyasr-trigger**：空格长按阈值计时等；
+- **tinyasr-injector**：STA 线程，负责剪贴板写入、`SendInput` 与剪贴板恢复。
+
+### 5.1 识别会话（AsrEngine）
+
+- 所有原生调用（加载/会话/推帧/finish/释放）都串行在唯一的引擎线程上，UI 线程只通过 `Post(...)` 投递命令。
+- **录音帧原样送入**：`PushAudio` 把每一帧 40 ms 音频直接传给 `tinyasr_session_push`，应用层不做静音截断、不做词过滤。
+- **分句与去重交给引擎**：tinyasr 内部使用 Silero VAD 判断语音/停顿（约 0.48 s 静音时根据 end-of-turn 结果落句，长停顿兜底），流式与重解码的重复词、静音无文本片段也由引擎自身处理。
+- **松开即 `finish`**：`EndSession(cancel=false)` 总是调用 `tinyasr_session_finish` 冻结最后一句并收尾；`cancel=true` 时直接释放会话、不产生任何输出。
+- **事件映射**：
+  - `commit` → `CommitReceived(words)`：已定稿文本，主窗口切入记录并注入目标窗口；
+  - `partial`（`open` + `tail`）→ `PartialReceived(text)`：实时替换主窗口副标题与悬浮条气泡；
+  - `replace` 仅在加载 tinypar 段落模型时出现，本程序未加载，忽略；
+  - `eou` 由引擎内部使用，不直接暴露。
+
+> 早期版本曾在应用层截断 0.6 s 之后的静音、过滤词语并跳过 `finish`，用来压制静音幻觉；实测这会破坏引擎的停顿判句（引擎要求约 0.48 s 静音），导致停顿后不识别、长句后半段漏识别与精度下降。现已全部移除，改回按 tinyasr 官方推荐方式使用。`tests/EngineSmoke` 中的 34 秒多停顿音频回归验证了按句依次输出 4 条完整结果。
+
+### 5.2 全局触发键（TriggerService）
+
+- 使用 `WH_KEYBOARD_LL` 低级钩子监听全局按键。
+- 四种触发键：右 Ctrl、右 Alt、菜单键（`VK_APPS`）、空格长按。
+- 触发键在按住期间被钩子**吞掉**，不会传给目标窗口。被吞掉的键不会更新 `GetAsyncKeyState`，所以按住状态完全由钩子的 down/up 事件维护（`_triggerHeld`），并用 `_lastTriggerDownTick` 区分系统自动重复与新一次按下。
+- 长按空格：短按会重新注入一个空格；超过阈值（默认 350 ms）则开始听写，松开结束；期间的重复按键被吞掉。
+- 组合键取消：按住触发键期间检测到其他键按下或鼠标点击（通过钩子与鼠标按键状态）则取消本次听写。
+- 默认忽略带 `LLKHF_INJECTED` 标记的注入事件，避免本程序自己的 `SendInput` 触发误判。
+- 自动化测试时可在启动前设置环境变量 `SUISHENG_TEST_INJECTED=1`，让程序接受注入的按键；普通使用不要设置。
+
+### 5.3 音频采集（AudioCapture）
+
+- `waveInOpen` + `CALLBACK_FUNCTION`，16 kHz、单声道、16-bit PCM，每帧 640 样本（40 ms）。
+- 缓冲区通知 `MM_WIM_DATA = 0x3C0`，回调中把已 prepare 的缓冲区重新 `waveInAddBuffer` 复用。
+- 每个缓冲区转为 `float[]`（-1..1）后交给 `AsrEngine.PushAudio`，同时计算 RMS 提供给悬浮条声纹动画。
+- 设备不可用或打开失败时返回错误信息，界面提示并保持就绪/错误状态。
+
+### 5.4 文本注入（TextInjector）
+
+- **剪贴板粘贴（paste）**：在 STA 线程里把文本写入剪贴板，发送 `Ctrl+V`（`SendInput`），约 50 ms 后恢复原剪贴板文本；连续听写通过队列顺序执行。
+- **直接打字（keysym）**：使用 `SendInput` 的 `KEYEVENTF_UNICODE` 逐字发送，并处理换行/代理对。
+- **仅复制（clipboard）**：只写剪贴板。
+- 主窗口注入前判断焦点是否在本程序（`Win32.IsForegroundSelf()`），是则只记录不注入。
+- `AppendSpace` 为真且末尾不是 `。？！.!?` 时追加一个空格。
+
+### 5.5 悬浮识别条（OverlayWindow）
+
+- 无边框透明置顶窗口：`AllowsTransparency=True`、`WindowStyle=None`、`ShowInTaskbar=False`、`Focusable=False`、`IsHitTestVisible=False`。
+- `SourceInitialized` 时设置 `WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，保证鼠标穿透、不抢焦点、不进 Alt+Tab，`Ctrl+V` 始终落在原目标窗口。
+- **固定 740×300 透明画布**（`SizeToContent=Manual`）：麦克风方块固定在底部居中，气泡通过负边距叠在方块上方并随行数向上撑高，多次更新不会改变窗口大小或重新定位。
+- 定位：`Reposition()` 根据 `GetForegroundWindow()` 找到目标窗口所在屏幕（`Screen.FromHandle`），用 `SetWindowPos(HWND_TOPMOST, ...)` 把麦克风底边放到工作区底边上方 90 DIP（DPI 按 PerMonitorV2 换算）。
+- 动画：33 ms `DispatcherTimer` 仅在显示时运行。`LevelProvider` 提供实时 RMS；说话检测使用自适应底噪门限（`max(0.002, noiseFloor*2)`），收到实时文字时还会强制点亮 550 ms；左右各三道方头弧线按相位依次律动，缩放与透明度随能量变化。
+- 方块视觉：16×16 像素平铺画刷，录音中为红石红、松开/定稿为石头灰，麦克风图标颜色随之切换。
+- 文本生命周期：`SetText` 显示实时文字（空文本收起气泡）；`Commit` 切到定稿文字并停留 1100 ms 后淡出；`Complete` 在没有定稿时 260 ms 后淡出；`Cancel` 立即淡出。淡出 230 ms，全程不显示“识别中 / 已取消”等文案。
+
+### 5.6 界面样式（Themes/Styles.xaml）
+
+- 纯矢量 `DrawingBrush` 平铺纹理：`Brush.PanelTile`（石头面板）、`Brush.WindowGradient`（深色泥土世界背景）、`Brush.HeaderTile`（泥土顶栏）、`Brush.GrassTile`（草绿条）、`Brush.ButtonTile`（石头按钮）、`Brush.GreenTile`（草绿主按钮/选中）、`Brush.Note`（白桦木板）、`Brush.GrassBlock`（草方块 Logo）。
+- 像素倒角：2–3 px 黑描边 + 左上高光 + 右下暗边 + 无模糊硬阴影（`DropShadowEffect BlurRadius=0`）。
+- 控件模板：`BtnBase` / `BtnPrimary` / `BtnSecondary` / `BtnLink`、`TitleBtn`、`NavTab`（物品栏页签）、`SegRadio`、`OptionRadio`（像素格勾选）、`ToggleSwitch`（开 / 关按钮）、`SlimBar`（经验条式进度条）、像素滚动条。
+- 字体：`Font.UI` / `Font.Brand` 使用 `SimSun, NSimSun, 宋体, Microsoft YaHei UI`，`Font.Mono` 使用 `Cascadia Mono, Consolas, ...`，图标字体 `Segoe Fluent Icons, Segoe MDL2 Assets`；窗口开启 `TextOptions.TextRenderingMode="Aliased"` 以保持点阵感。
+- 配色分两套语义：卡片/木板上的深色文字（`Brush.Text*`）与深色背景上的浅色文字（`Brush.Text*OnDark`）；顶栏状态胶囊使用亮色 hex。
+
+### 5.7 启动流程、管理员模式与开机自启
+
+**启动流程（`App.OnStartup`）**
+
+1. 设置 AppUserModelID（`SuishengTingxie.Desktop`），解析命令行参数：`--autostart` / `--minimized`（静默启动到托盘）、`--no-elevate`（跳过自动提权，供自动化测试使用）。
+2. 创建单实例互斥量 `TinyAsr.Wpf.SingleInstance`（`Global` 不需要，同用户会话内有效）。若已有实例正在运行则提示并退出。若已有管理员实例（高完整性进程）持有互斥量，普通进程打开会抛 `UnauthorizedAccessException`，同样按“已在运行”处理。
+3. 读取 `settings.json`。若 `RunAsAdmin` 为真（默认）且当前不是管理员、且未传 `--no-elevate`：
+   - 先释放并关闭互斥量，再用 `Process.Start(new ProcessStartInfo { UseShellExecute = true, Verb = "runas" })` 重新启动自身（保留原参数，如 `--autostart`）；
+   - 用户点「是」：新进程以管理员身份运行并接管互斥量，旧进程退出；
+   - 用户点「否」/ UAC 被策略禁止：旧进程重新获取互斥量，置 `ElevationDeclined = true` 继续以标准权限运行，主窗口加载完成后弹出提示（`--autostart` 时不弹提示）。
+4. 创建并显示主窗口。若 `StartMinimized`，先 `ShowInTaskbar=false`，`Show()` 触发 `Loaded` 完成麦克风/钩子/模型加载，随后 `Hide()` 并恢复 `ShowInTaskbar=true`，不弹出主窗口。
+
+**设置页按钮「以管理员身份重新启动」**：`App.RelaunchElevated` 同样先释放互斥量再 `runas` 启动不带参数的新实例；成功后主窗口执行 `ExitApplication()`，失败则恢复互斥量并提示。
+
+**开机自启（`StartupService`）**
+
+- `ApplyAutoStart(enabled, preferAdminTask, out usedAdminTask, out error)`：
+  - 关闭：同时删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SuishengTingxie` 与计划任务 `SuishengTingxie`；若当前非管理员且存在高权限任务，删除会失败并返回错误，界面把开关回滚并提示先以管理员身份重启。
+  - 开启且 `preferAdminTask` 为真且当前是管理员：生成 UTF-16 任务 XML（`LogonTrigger` + `LogonType=InteractiveToken` + `RunLevel=HighestAvailable` + `ExecutionTimeLimit=PT0S`，动作 `"<exe>" --autostart`，登录延迟 5 秒），通过 `schtasks.exe /Create /TN SuishengTingxie /XML <temp> /F` 注册；成功后删除 HKCU Run 项。任务 XML 创建失败时自动退回 Run 启动项。
+  - 开启但非管理员 / 未启用管理员模式：写入 HKCU Run 项 `"<exe>" --autostart`（若当前是管理员还会删除旧任务避免重复启动）。
+- 任务计划程序方式登录即静默以最高权限运行，避免 `runas` 在每次登录时弹 UAC。
+- 启动时 `MainWindow_Loaded` 通过 `Task.Run(() => StartupService.SyncOnStartup(AutoStart, RunAsAdmin))` 在后台修正启动项：当 `AutoStart=true` 时按当前程序路径与权限模式重新应用（程序移动目录、从“标准 + Run 项”升级为“管理员 + 登录任务”都会自动完成），失败静默忽略。
+- 设置页「以管理员身份运行」变更后：保存到 `settings.json`（下次启动生效）；若 `AutoStart` 已开启，立即按新权限模式同步一次启动方式。
+
+**命令行参数一览**
+
+| 参数 | 作用 |
+| --- | --- |
+| `--autostart` | 开机/登录自启入口：启动完成后收进托盘；配合管理员模式在登录时静默以管理员运行 |
+| `--minimized` | 同上，仅静默启动到托盘 |
+| `--no-elevate` | 跳过程序启动时的自动提权（自动化截图 / 非管理员环境调试用，不写入文档推荐用法） |
+
+### 5.8 模型管理与下载
+
+- `ModelCatalog.Known` 内置 11 个官方模型（id / 展示名 / 语言说明 / 大小）。
+- 下载候选地址依次为 `raw.githubusercontent.com`、`github.com/.../raw`、`github.io` 镜像；支持进度回调、取消（`CancellationToken`）与失败清理 `.part` 文件。
+- 下载完成后校验 gzip 头、解压并校验 CRC；解压产物缓存在 `%LocalAppData%\TinyAsrWpf\cache\`，后续直接复用。
+- `ModelStore.Discover` 扫描模型目录，识别已安装模型；缺少 VAD 时禁止开始听写并引导下载。
+
+## 6. 配置文件
+
+`%AppData%\TinyAsrWpf\settings.json`（`AppSettings`）：
+
+```json
+{
+  "Trigger": "rctrl",            // rctrl | ralt | menu | space
+  "SpaceThresholdMs": 350,       // 300 | 350 | 400 | 500
+  "InjectMethod": "paste",       // paste | keysym | clipboard
+  "AppendSpace": true,
+  "HideOnStart": true,           // 界面上的「听写时隐藏主窗口」
+  "ShowOverlay": true,           // 显示悬浮识别条
+  "CloseToTray": true,           // 关闭窗口时最小化到托盘
+  "AutoStart": false,            // 开机自动启动（登录时；管理员模式下为登录任务，否则为 HKCU Run）
+  "RunAsAdmin": true,            // 默认以管理员身份启动；关闭后不再请求提权
+  "Threads": 4,                  // 2 | 4 | 6 | 8
+  "Language": "auto",            // auto 或语言代码，如 zh-Hans
+  "ModelDir": "",                // 为空时使用 %LocalAppData%\TinyAsrWpf\models
+  "SelectedModelId": "zh.tzf"
+}
+```
+
+配置损坏时会回退默认值；修改请先退出程序，否则内存中的设置可能会在下次保存时覆盖文件。
+
+## 7. 自测（EngineSmoke）
+
+`tests/EngineSmoke` 是控制台自测程序，覆盖引擎离线识别、文本注入、模型下载/取消、记录统计、悬浮条视觉与麦克风采集：
+
+```powershell
+dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
+$exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
+
+# 1) 引擎离线识别（默认 scripts\tts-test.wav；也可传入任意 16-bit WAV）
+& $exe engine scripts\tts-test.wav
+
+# 2) 剪贴板粘贴 / 仅复制注入（会短暂弹出一个测试窗体）
+& $exe inject
+
+# 3) 下载 Silero VAD + 取消清理（会联网）
+& $exe download
+
+# 4) 识别记录与统计（反射调用提交处理，不弹主窗口）
+& $exe commit
+
+# 5) 悬浮识别条视觉（合成电平 / 示例文字驱动真实 OverlayWindow，显示 N 秒）
+& $exe hud listen 5    # 只有红石像素方块麦克风
+& $exe hud speak 6     # 声纹动画 + 实时文字气泡
+& $exe hud final 5     # 模拟松开后收到定稿，停留约 1 秒自动淡出
+
+# 6) 麦克风采集帧数统计（需要可用的输入设备）
+& $exe mic 6
+```
+
+注意事项：
+
+- `engine` 测试需要本地已有 `zh.tzf(.gz)` 与 `silero_vad.onnx.gz`：默认从 `%LocalAppData%\TinyAsrWpf\models\` 读取（可先在程序里下载），也可以用环境变量 `TINYASR_TEST_MODEL_DIR` 指向其他模型目录。
+- `download` 测试默认只校验文件长度与取消清理；若同时设置了 `TINYASR_TEST_MODEL_DIR` 且该目录有 `silero_vad.onnx.gz`，会额外比对 SHA-256。
+- 自动化运行主程序或截图时，可在启动参数加 `--no-elevate`，跳过默认的管理员提权（避免每次启动都弹 UAC）；手动测试「以管理员身份启动」「开机自动启动（登录任务）」时需要真正同意一次 UAC。
+- 任务计划程序任务名为 `SuishengTingxie`，可用 `schtasks /Query /TN SuishengTingxie` 查看是否注册；关闭开机自启后该任务与 `HKCU\...\Run\SuishengTingxie` 应同时消失。
+- 测试前建议关闭正在运行的 `TinyAsr.Wpf`，否则 Debug 构建可能因 `tinyasr.dll` 被占用而失败或运行旧二进制。
+- `EngineSmoke` 通过 `ProjectReference` 引用主工程；主工程改动后需重新构建它。
+
+## 8. 截图
+
+`scripts/capture-window.ps1` 用 `PrintWindow(hwnd, hdc, 2)` 抓取指定进程主窗口（不受窗口遮挡影响）：
+
+```powershell
+# 在仓库根目录执行，必须使用相对路径（脚本会与当前目录拼接）
+& scripts\capture-window.ps1 -OutFile 'design\app-dictation.png'
+```
+
+悬浮识别条截图可用 `EngineSmoke.exe hud speak 8`（或 `final` / `listen`）后在屏幕底部居中区域截取；`design/` 下的截图均为当前代码的真实运行画面。
+
+## 9. 开发约定
+
+- **不新增第三方包**：保持纯 BCL + P/Invoke；如确需引入，必须先讨论许可（需与 GPL-3.0-or-later 兼容）并在 `THIRD-PARTY-NOTICES.md` 登记。
+- **不改产品名**：对外名称固定为「随声听写」，`TinyAsr.Wpf` 只用于工程/仓库命名。
+- **像素风资源全部自绘**：不引入外部贴图、Logo、字体文件或复制第三方游戏素材。
+- **涉及 HUD 的改动**需回归：按住红石红、松开石头灰、声纹左右对称、文字向上撑高、窗口固定不跳、不抢焦点。
+- **涉及识别链路的改动**需回归：停顿后续说、长句流式分句、纯静音/长尾静音不产生凭空文字。
+
+## 10. 发布前检查清单
+
+- [ ] `dotnet build` Debug 与 Release 均 0 警告 0 错误
+- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）与 `EngineSmoke commit` 通过
+- [ ] 仓库内没有本机个人路径、模型文件、构建产物（`bin/`、`obj/` 已被 `.gitignore` 忽略）
+- [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
+- [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致
+- [ ] 版本号（`TinyAsr.Wpf.csproj` 的 `Version`）与 Release 标签一致
+
+## 11. 许可
+
+本项目以 GPL-3.0-or-later 发布；第三方组件与商标声明见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。

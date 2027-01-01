@@ -1,0 +1,195 @@
+<div align="center">
+
+# 随声听写
+
+**按住说话，松开即输入。** 一个用原生 WPF 写的 Windows 离线听写工具。
+
+[![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.7.2-512BD4?style=flat-square)](https://dotnet.microsoft.com/download/dotnet-framework/net472)
+[![WPF](https://img.shields.io/badge/UI-WPF-2E8F99?style=flat-square)](#)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64-4E9A2E?style=flat-square)](#)
+[![Dependencies](https://img.shields.io/badge/NuGet-0%20packages-8A5E00?style=flat-square)](#)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-C43B2E?style=flat-square)](LICENSE)
+
+![听写台](design/app-dictation.png)
+
+</div>
+
+## 简介
+
+**随声听写**（界面副标题 `PIXEL BLOCK · WPF`）是一个 Windows 桌面听写工具：在任何窗口里**按住触发键说话，松开后识别结果自动输入到当前窗口**，同时屏幕底部会出现一条原创的像素方块风悬浮识别条。
+
+- 产品名：**随声听写**；仓库与工程名：`TinyAsr.Wpf`
+- 识别引擎：[`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) 的 C API（本地离线识别，支持 11 个语言包）
+- 技术栈：.NET Framework 4.7.2 + WPF + Win32 P/Invoke，**零第三方 NuGet 包**
+- 许可：GPL-3.0-or-later（详见 [许可与声明](#许可与声明)）
+
+## 功能特性
+
+- **按住说话，松开输入**：默认按住右 Ctrl 说话，松开后自动输入到刚才的前台窗口，不用切换窗口、不用复制粘贴。
+- **四种触发键**：右 Ctrl、右 Alt、菜单键、长按空格（阈值 300/350/400/500 ms 可选）；触发键会被拦截，不会在目标窗口误触快捷键或弹出菜单。
+- **像素方块风界面**：原创草方块、泥土、石头、白桦木板、红石 / 钻石 / 金锭配色，像素倒角按钮、物品栏页签、开 / 关方块开关与经验条式声纹；所有纹理与图标均由 WPF 矢量 `DrawingBrush` / `Geometry` 及 `System.Drawing` 自绘，不依赖任何外部贴图或字体文件。
+- **悬浮识别条（HUD）**：触发时出现在目标屏幕底部居中，按住时方块为红石红色、松开回到石头灰色；说话时左右各三道方头声纹随音量律动；实时文字显示在像素黑底聊天框中，单行贴近方块、多行向上撑高（最多两行）；不抢焦点、鼠标穿透、不进入 Alt+Tab。
+- **完全离线识别**：模型下载完成后，语音识别、VAD 切句、文本处理全部在本机完成，不上传语音或文字，无遥测。
+- **中文输入法友好**：默认使用剪贴板粘贴注入（兼容绝大多数程序与中文输入法），也可切换为 Unicode 直接打字或仅复制到剪贴板。
+- **听写记录**：主窗口保留最近 200 条记录，实时统计条数与字数，支持标签区分「已输入 / 试听 / 仅预览」。
+- **默认管理员权限、可设置**：默认以管理员身份启动（启动时弹一次 UAC 授权），可以直接向以管理员身份运行的窗口输入文字；也可以在「设置 → 启动与权限」关闭，改为标准权限启动。若取消 UAC，程序会以标准权限继续运行并提示。
+- **开机自动启动**：在「设置 → 启动与权限」一键开启。管理员模式下注册任务计划程序的登录任务（登录时静默以管理员启动，不弹 UAC）；标准权限或任务计划不可用时退回当前用户启动项。自启动时静默驻留托盘，不弹主窗口。
+- **窗口内试听**：一键试听，结果只记录在窗口内、不注入外部窗口，方便确认麦克风与识别效果；识别定稿由引擎自动补全标点。
+- **模型管理**：内置 11 个官方语言模型与 Silero VAD 的下载、进度显示、取消清理、gzip 校验与解压缓存；支持从本地文件添加模型、更改模型目录。
+- **托盘常驻**：关闭主窗口默认收进托盘，听写时主窗口自动隐藏避免遮挡，听写结束不自动弹回，由托盘恢复。
+- **长句流式分句**：录音音频原样送入 tinyasr 会话，由引擎内部 VAD 在停顿处落句；实测 34 秒多停顿中文语音可按句依次输出 4 条完整结果。
+
+## 界面截图
+
+| 听写台 | 声库 | 设置 |
+| --- | --- | --- |
+| ![听写台](design/app-dictation.png) | ![声库](design/app-models.png) | ![设置](design/app-settings.png) |
+
+设置页中段（输入方式、开关与识别引擎）见 [`design/app-settings-more.png`](design/app-settings-more.png)。
+
+**悬浮识别条 HUD**（真实运行画面，`EngineSmoke hud` 驱动真实 `OverlayWindow`）：
+
+| 按住说话：红石方块 + 声纹 + 实时文字 | 定稿：石头方块 + 最终文字 | 按住未说话：只有红石方块 |
+| --- | --- | --- |
+| ![说话中](design/app-overlay-speak.png) | ![定稿](design/app-overlay-final.png) | ![静默](design/app-overlay-listening.png) |
+
+## 快速开始
+
+### 系统要求
+
+- Windows 10 / 11 x64
+- [.NET Framework 4.7.2](https://dotnet.microsoft.com/download/dotnet-framework/net472) 或更高版本（Windows 10 1903+ / Windows 11 通常自带）
+- 可用的麦克风
+- 首次下载模型需要联网，之后可离线使用
+
+### 运行
+
+1. 从 [Releases](https://github.com/lengyuetenghua/TinyAsr.Wpf/releases) 下载压缩包（或按下方[从源码构建](#从源码构建)自行构建）。
+2. 解压后运行 `TinyAsr.Wpf.exe`（请保持 `TinyAsr.Wpf.exe` 与 `tinyasr.dll` 在同一目录）。程序默认请求管理员权限，在 UAC 对话框点「是」即可；如果点「否」，会以标准权限继续运行。
+3. 首次使用打开顶部 **声库**：
+   - 在「语音识别模型」中下载需要的语言包（默认中文普通话 `zh.tzf`）；
+   - 在右侧「Silero VAD」卡片点击 **下载**（运行必需）；
+   - 等右上角状态变为 **就绪**。
+4. 把光标放到目标窗口，**按住右 Ctrl 说话，松开** 即可自动输入。
+
+> 默认输入方式是「剪贴板粘贴」。如果目标窗口以管理员身份运行，请右键以管理员身份运行本程序（Windows UIPI 限制）。
+
+更详细的安装、设置、常见问题请阅读 **[使用说明 docs/USAGE.md](docs/USAGE.md)**。
+
+### 触发键
+
+| 触发键 | 行为 |
+| --- | --- |
+| 右 Ctrl（默认） | 按住开始听写，松开结束并输入；不影响左 Ctrl |
+| 右 Alt | 按住开始听写，松开结束；部分键盘布局下 AltGr 会先触发再取消 |
+| 菜单键 | 按住开始听写，松开结束；不会在目标程序弹出右键菜单 |
+| 长按空格 | 按住超过阈值（默认 350 ms）开始，松开结束；短按仍然输出一个空格 |
+
+录音中按 `Esc` 取消；按住触发键期间按其他键或点击鼠标也会取消本次听写。
+
+### 输入方式
+
+| 方式 | 说明 |
+| --- | --- |
+| 剪贴板粘贴（默认，推荐） | 写入剪贴板并模拟 `Ctrl+V`，约 50 ms 后恢复原剪贴板文本；兼容性最好 |
+| 直接打字（Unicode） | 逐字发送系统输入事件，不占用剪贴板；部分中文输入法可能拦截 |
+| 仅复制到剪贴板 | 只写入剪贴板，不模拟按键 |
+
+### 数据与隐私
+
+| 用途 | 路径 |
+| --- | --- |
+| 用户设置 | `%AppData%\TinyAsrWpf\settings.json` |
+| 解压后的模型缓存 | `%LocalAppData%\TinyAsrWpf\cache\` |
+| 默认模型目录 | `%LocalAppData%\TinyAsrWpf\models\`（可在程序内更改） |
+
+识别全程本地离线完成，不上传语音、文本或剪贴板内容，无遥测；听写记录只保存在内存中。唯一的联网行为是在「声库」中下载模型与 Silero VAD。
+
+## 文档
+
+- **[使用说明](docs/USAGE.md)**：安装、首次配置、听写操作、触发键、悬浮条、输入方式、设置项、托盘、数据位置、常见问题与排查。
+- **[开发与架构说明](docs/DEVELOPMENT.md)**：构建环境、目录结构、线程模型、识别会话、触发钩子、悬浮条定位、样式体系、自测方法与发布检查清单。
+- **[版权与第三方声明](THIRD-PARTY-NOTICES.md)**：本项目版权、tinyasr / Silero VAD / 模型 / .NET / 字体的来源与许可、商标与非关联声明。
+- **[LICENSE](LICENSE)**：GNU GPL v3.0 全文。
+
+## 从源码构建
+
+```powershell
+# 需要 .NET SDK 与 .NET Framework 4.7.2 Developer Pack
+git clone https://github.com/lengyuetenghua/TinyAsr.Wpf.git
+cd TinyAsr.Wpf
+
+# Debug 构建
+dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Debug -p:Platform=x64
+
+# 启动（不要用 dotnet run 启动 GUI）
+Start-Process src\TinyAsr.Wpf\bin\x64\Debug\net472\TinyAsr.Wpf.exe
+```
+
+运行 `tests\EngineSmoke` 自测（引擎离线识别、注入、下载、记录、悬浮条视觉、麦克风采集）：
+
+```powershell
+dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
+& tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe engine scripts\tts-test.wav
+& tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe commit
+& tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe hud speak 6
+```
+
+自测详细说明与注意事项见 [DEVELOPMENT.md](docs/DEVELOPMENT.md#7-自测enginesmoke)。
+
+## 项目结构
+
+```text
+TinyAsr.Wpf/
+├─ LICENSE                       GPL-3.0 全文
+├─ THIRD-PARTY-NOTICES.md        版权与第三方组件声明
+├─ README.md
+├─ docs/
+│  ├─ USAGE.md                   用户使用说明
+│  └─ DEVELOPMENT.md             开发与架构说明
+├─ native/
+│  ├─ tinyasr.dll                tinyasr C API（x64，GPL-3.0-or-later）
+│  └─ tinyasr.sha256             DLL 校验值
+├─ src/TinyAsr.Wpf/
+│  ├─ MainWindow.xaml(.cs)       主界面、导航、状态、托盘集成
+│  ├─ MainWindow.Dictation.cs    声纹、录音视觉、识别提交、记录与注入
+│  ├─ MainWindow.Models.cs       声库：模型列表、下载、解压加载、加载状态
+│  ├─ OverlayWindow.xaml(.cs)    悬浮识别条
+│  ├─ Models/                    AppSettings / ModelCatalog / ModelStore / ModelDownloader
+│  ├─ Services/                  TriggerService / AudioCapture / AsrEngine / TextInjector / TrayService / StartupService
+│  ├─ Native/                    TinyAsrNative / Win32 P/Invoke
+│  └─ Themes/Styles.xaml         像素方块风样式与控件模板
+├─ tests/EngineSmoke/            控制台自测（engine / inject / download / commit / hud / mic）
+├─ scripts/                      窗口截图脚本、TTS 测试音频
+└─ design/                       当前版本真实界面截图
+```
+
+## 已知限制
+
+- 无法向以管理员身份运行的窗口输入（Windows UIPI 限制）；需要对这类窗口听写时，请以管理员身份运行本程序。
+- 「直接打字」模式在部分中文输入法下会被拦截（丢空格、候选词变化），默认已改为「剪贴板粘贴」。
+- 识别模型是本地流式 ASR（带语言模型解码），不是生成式续写；同音字、专有名词、口音或嘈杂环境可能出现错字，不能保证 100% 准确。
+- 停顿约 0.5 秒以上时引擎会先落句并输入前一句，继续说话会接着识别下一句。
+- 独占全屏应用（独占 Direct3D，如部分全屏游戏）上方普通置顶窗口无法显示，此时悬浮识别条不可见；无边框全屏和普通窗口正常。
+- 触发键在按住期间被拦截，不能同时充当修饰键（如右 Ctrl 组合键）；左 Ctrl 不受影响。
+- 默认每次启动会弹出 UAC 请求管理员权限；在「设置 → 启动与权限」关闭「以管理员身份运行」后不再弹 UAC，但将无法向管理员窗口输入文字。
+- 开机自动启动的免 UAC 登录任务需要管理员权限创建；若关闭了管理员模式或取消 UAC，则退回当前用户启动项，登录时可能看到一次 UAC 提示。
+- 语音识别只支持程序内置/手动添加的 tinyasr 模型文件（`.tzf` / `.tzf.gz`），不支持其他引擎格式。
+
+## 许可与声明
+
+- 本项目以 **GNU General Public License v3.0 or later（GPL-3.0-or-later）** 发布，全文见 [LICENSE](LICENSE)；版权归 **TinyAsr.Wpf contributors** 所有（Copyright © 2027）。
+- 随包的 `native/tinyasr.dll` 来自 [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) 提交 `39021c53`，该提交以 GPL-3.0-or-later 授权；识别模型与 Silero VAD（MIT）不随仓库分发，由程序在用户点击下载后从上游获取。
+- 界面为原创像素方块风设计，未使用任何第三方游戏的贴图、Logo、字体或代码；本项目与 Mojang、Microsoft 及其任何产品**没有关联、合作或背书关系**，也不是官方产品。
+- 完整的第三方组件、商标与再分发说明见 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**。
+
+## 致谢
+
+- [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) — 本地离线语音识别引擎
+- [snakers4/silero-vad](https://github.com/snakers4/silero-vad) — 语音活动检测（MIT）
+- [espnet/yodas3](https://huggingface.co/datasets/espnet/yodas3) — 上游模型训练语料说明
+- 以及所有为本项目提供测试反馈与建议的用户
+
+---
+
+如果这个项目对你有帮助，欢迎点一个 Star；使用中遇到问题或有改进想法，欢迎提交 Issue / PR。

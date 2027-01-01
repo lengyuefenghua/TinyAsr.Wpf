@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>7.3</LangVersion>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AssemblyName>TinyAsr.Wpf</AssemblyName>
+    <RootNamespace>TinyAsr.Wpf</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
+    <Deterministic>true</Deterministic>
+    <Version>0.1.0</Version>
+    <Product>随声听写</Product>
+    <AssemblyTitle>随声听写</AssemblyTitle>
+    <Company>随声听写</Company>
+    <Copyright>Copyright © 2027 TinyAsr.Wpf contributors</Copyright>
+    <Description>随声听写 — 按住说话、松开自动输入的 Windows 离线听写工具</Description>
+  </PropertyGroup>
+
+  <!--
+    不引用任何第三方 NuGet 包：
+    - 界面：纯 WPF + 手写像素方块风样式（Themes/Styles.xaml）
+    - 音频：winmm waveIn P/Invoke（Services/AudioCapture.cs）
+    - JSON：.NET Framework 自带的 JavaScriptSerializer（System.Web.Extensions）
+    - 识别：native/tinyasr.dll 的 C API（上游 tinyasr 编译产物，许可见 THIRD-PARTY-NOTICES.md）
+  -->
+  <ItemGroup>
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\native\tinyasr.dll">
+      <Link>tinyasr.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

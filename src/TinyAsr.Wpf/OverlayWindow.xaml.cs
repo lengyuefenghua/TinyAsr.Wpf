@@ -1,0 +1,422 @@
+using System;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using TinyAsr.Wpf.Native;
+
+namespace TinyAsr.Wpf
+{
+    /// <summary>
+    /// 悬浮识别条：屏幕底部居中的像素方块麦克风，按住期间方块为红石录音色、松开回到石头灰，
+    /// 说话时左右各三道声纹弧线随音量律动，识别文字实时显示在圆标上方并向上撑高。
+    /// 不抢焦点、鼠标穿透、不进 Alt+Tab；只在听写期间显示，空闲不渲染。
+    /// </summary>
+    public partial class OverlayWindow : Window
+    {
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_NOOWNERZORDER = 0x0200;
+        private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+
+        private const double FadeInMs = 120;
+        private const double FadeOutMs = 230;
+        private const double FinalHoldMs = 1100;
+        private const double NoFinalGraceMs = 260; // 没收到定稿时稍等片刻，避免和 Commit 的调度擦肩而过
+        private const double SpeechThresholdMin = 0.002; // 极安静设备的门限（RMS）
+        private const double SpeechBoostMs = 550;        // 收到实时文字后强制点亮声纹的时间
+
+        private static readonly Brush MicIdleFill = CreatePixelTile(Color.FromRgb(0xA9, 0xA9, 0xA9), Color.FromRgb(0xB8, 0xB8, 0xB8), Color.FromRgb(0x93, 0x93, 0x93));
+        private static readonly Brush MicRecordingFill = CreatePixelTile(Color.FromRgb(0xC4, 0x3B, 0x2E), Color.FromRgb(0xD9, 0x56, 0x4A), Color.FromRgb(0x99, 0x2B, 0x20));
+        private static readonly Brush MicIdleStroke = Freeze(new SolidColorBrush(Color.FromRgb(0x0E, 0x0C, 0x0A)));
+        private static readonly Brush MicRecordingStroke = Freeze(new SolidColorBrush(Color.FromRgb(0x0E, 0x0C, 0x0A)));
+        private static readonly Brush MicIdleIcon = Freeze(new SolidColorBrush(Color.FromRgb(0x23, 0x20, 0x1C)));
+        private static readonly Brush MicRecordingIcon = Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF)));
+
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+        private readonly DispatcherTimer _timer;
+        private readonly UIElement[] _arcs;
+        private readonly ScaleTransform[] _arcScales;
+
+        private bool _active;          // 一次听写流程进行中（显示或淡出中）
+        private bool _released;        // 触发键已松开：声纹动画停止
+        private bool _hasFinal;        // 已收到定稿
+        private double _shownAt;
+        private double _fadeStart = -1;
+        private double _autoFadeAt = -1;
+        private double _lastTickAt;
+        private double _phase;
+        private double _smoothedLevel;
+        private double _noiseFloor = 0.003;
+        private double _speakBoostUntil = -1;
+        private string _lastText = "";
+        private IntPtr _hwnd;
+
+        /// <summary>当前麦克风电平（RMS，0~1）；由主窗口提供。</summary>
+        public Func<double> LevelProvider { get; set; }
+
+        public OverlayWindow()
+        {
+            InitializeComponent();
+            _arcs = new UIElement[] { ArcL1, ArcL2, ArcL3, ArcR1, ArcR2, ArcR3 };
+            _arcScales = new ScaleTransform[] { ArcL1Scale, ArcL2Scale, ArcL3Scale, ArcR1Scale, ArcR2Scale, ArcR3Scale };
+            _timer = new DispatcherTimer(DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(33)
+            };
+            _timer.Tick += (s, e) => OnTick();
+            SourceInitialized += OnSourceInitialized;
+            IsVisibleChanged += (s, e) => { if (IsVisible) Reposition(); };
+        }
+
+        private void OnSourceInitialized(object sender, EventArgs e)
+        {
+            _hwnd = new WindowInteropHelper(this).Handle;
+            int ex = Win32.GetWindowLong(_hwnd, GWL_EXSTYLE);
+            // 鼠标穿透 + 不进入 Alt+Tab + 永不激活（关键：保证 Ctrl+V 仍落在目标窗口）
+            Win32.SetWindowLong(_hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+        }
+
+        // ---------------- 对外状态接口（均在 UI 线程调用） ----------------
+
+        /// <summary>开始一次听写：显示红石录音方块，清空文字与声纹。</summary>
+        public void Begin()
+        {
+            _active = true;
+            _released = false;
+            _hasFinal = false;
+            _fadeStart = -1;
+            _autoFadeAt = -1;
+            _lastText = "";
+            _smoothedLevel = 0;
+            _noiseFloor = 0.003;
+            _speakBoostUntil = -1;
+            _phase = 0;
+            BubbleText.Text = "";
+            BubbleHost.Visibility = Visibility.Collapsed;
+            HideArcs();
+            SetRecordingLook(true);
+            MicScale.ScaleX = MicScale.ScaleY = 1.0;
+            RootPanel.Opacity = 0;
+            _shownAt = _clock.Elapsed.TotalMilliseconds;
+            _lastTickAt = _shownAt;
+
+            // 窗口级 Opacity 只用来遮住“定位前”的那一帧，避免在旧位置闪现
+            Opacity = 0;
+            if (!IsVisible) Show();
+            UpdateLayout();
+            Reposition();
+            Opacity = 1;
+            if (!_timer.IsEnabled) _timer.Start();
+        }
+
+        /// <summary>实时识别文本（partial）；空字符串时收起文字气泡。</summary>
+        public void SetText(string text)
+        {
+            if (!_active || _hasFinal) return;
+            text = (text ?? "").Trim();
+            if (text.Length == 0)
+            {
+                _speakBoostUntil = -1;
+                if (BubbleHost.Visibility != Visibility.Collapsed)
+                {
+                    BubbleHost.Visibility = Visibility.Collapsed;
+                    _lastText = "";
+                }
+                return;
+            }
+            // 引擎能出实时文字就说明检测到了说话：同时点亮声纹，避免小音量时完全没动画
+            _speakBoostUntil = _clock.Elapsed.TotalMilliseconds + SpeechBoostMs;
+            if (text == _lastText) return;
+            _lastText = text;
+            BubbleText.Text = text;
+            if (BubbleHost.Visibility != Visibility.Visible) BubbleHost.Visibility = Visibility.Visible;
+        }
+
+        /// <summary>收到定稿：气泡换成最终文字，停留约 1 秒后淡出。</summary>
+        public void Commit(string text)
+        {
+            if (!_active) return;
+            _released = true;
+            _hasFinal = true;
+            _fadeStart = -1;
+            _speakBoostUntil = -1;
+            SetRecordingLook(false);
+            if (RootPanel.Opacity < 1) RootPanel.Opacity = 1;
+            text = (text ?? "").Trim();
+            if (text.Length > 0)
+            {
+                _lastText = text;
+                BubbleText.Text = text;
+                BubbleHost.Visibility = Visibility.Visible;
+            }
+            _autoFadeAt = _clock.Elapsed.TotalMilliseconds + FinalHoldMs;
+        }
+
+        /// <summary>触发键松开：方块回到石头灰、声纹停止，保留画面等待定稿。</summary>
+        public void Release()
+        {
+            _released = true;
+            SetRecordingLook(false);
+        }
+
+        /// <summary>一次听写结束（引擎回到就绪 / 出错）：有定稿则等它停留完，否则直接进入淡出。</summary>
+        public void Complete()
+        {
+            if (!_active) return;
+            _released = true;
+            SetRecordingLook(false);
+            if (!_hasFinal && _autoFadeAt < 0)
+            {
+                _autoFadeAt = _clock.Elapsed.TotalMilliseconds + NoFinalGraceMs;
+            }
+        }
+
+        /// <summary>取消（Esc / 组合键 / 关闭悬浮条）：立即淡出，不显示任何取消文案。</summary>
+        public void Cancel()
+        {
+            if (!_active) return;
+            _released = true;
+            SetRecordingLook(false);
+            StartFadeOut();
+        }
+
+        private void StartFadeOut()
+        {
+            if (_fadeStart < 0) _fadeStart = _clock.Elapsed.TotalMilliseconds;
+        }
+
+        // ---------------- 录音状态配色 ----------------
+
+        private static Brush Freeze(Brush b)
+        {
+            b.Freeze();
+            return b;
+        }
+
+        // 16×16 像素方块材质：底色 + 亮噪点 + 暗噪点（原创矢量平铺，不引用任何外部贴图）
+        private static Brush CreatePixelTile(Color baseColor, Color lightColor, Color darkColor)
+        {
+            var group = new DrawingGroup();
+            var fill = new GeometryDrawing { Brush = new SolidColorBrush(baseColor), Geometry = new RectangleGeometry(new Rect(0, 0, 16, 16)) };
+            var light = new GeometryDrawing
+            {
+                Brush = new SolidColorBrush(lightColor),
+                Geometry = new GeometryGroup
+                {
+                    Children =
+                    {
+                        new RectangleGeometry(new Rect(2, 2, 2, 2)),
+                        new RectangleGeometry(new Rect(10, 6, 2, 2)),
+                        new RectangleGeometry(new Rect(4, 12, 2, 2)),
+                        new RectangleGeometry(new Rect(14, 14, 2, 2)),
+                        new RectangleGeometry(new Rect(6, 0, 2, 2)),
+                    }
+                }
+            };
+            var dark = new GeometryDrawing
+            {
+                Brush = new SolidColorBrush(darkColor),
+                Geometry = new GeometryGroup
+                {
+                    Children =
+                    {
+                        new RectangleGeometry(new Rect(8, 0, 2, 2)),
+                        new RectangleGeometry(new Rect(14, 10, 2, 2)),
+                        new RectangleGeometry(new Rect(6, 14, 2, 2)),
+                        new RectangleGeometry(new Rect(0, 8, 2, 2)),
+                        new RectangleGeometry(new Rect(10, 10, 2, 2)),
+                    }
+                }
+            };
+            group.Children.Add(fill);
+            group.Children.Add(light);
+            group.Children.Add(dark);
+            var brush = new DrawingBrush
+            {
+                TileMode = TileMode.Tile,
+                Viewport = new Rect(0, 0, 16, 16),
+                ViewportUnits = BrushMappingMode.Absolute,
+                Stretch = Stretch.None,
+                Drawing = group,
+            };
+            brush.Freeze();
+            return brush;
+        }
+
+        private void SetRecordingLook(bool recording)
+        {
+            MicBadge.Background = recording ? MicRecordingFill : MicIdleFill;
+            MicBadge.BorderBrush = recording ? MicRecordingStroke : MicIdleStroke;
+            MicBadge.BorderThickness = new Thickness(2.5);
+            if (MicIcon != null) MicIcon.Stroke = recording ? MicRecordingIcon : MicIdleIcon;
+        }
+
+        // ---------------- 动画（33 ms 定时器，仅显示期间运行） ----------------
+
+        private void OnTick()
+        {
+            if (!_active)
+            {
+                _timer.Stop();
+                return;
+            }
+            double now = _clock.Elapsed.TotalMilliseconds;
+            double dt = Math.Max(0.0, Math.Min(0.1, (now - _lastTickAt) / 1000.0));
+            _lastTickAt = now;
+
+            if (_fadeStart >= 0)
+            {
+                double k = (now - _fadeStart) / FadeOutMs;
+                RootPanel.Opacity = Math.Max(0, 1 - k);
+                if (k >= 1)
+                {
+                    HideCore();
+                    return;
+                }
+            }
+            else
+            {
+                double k = (now - _shownAt) / FadeInMs;
+                RootPanel.Opacity = Math.Min(1, Math.Max(0, k));
+                if (_autoFadeAt > 0 && now >= _autoFadeAt) StartFadeOut();
+            }
+
+            double level = 0;
+            try
+            {
+                var provider = LevelProvider;
+                if (provider != null) level = provider();
+            }
+            catch { }
+            if (level < 0) level = 0;
+            if (level > 1) level = 1;
+            _smoothedLevel = Math.Max(level, _smoothedLevel * 0.86);
+
+            // 自适应底噪：安静时较快跟随下降，有声音时只缓慢抬升
+            if (_active && !_released && _fadeStart < 0)
+            {
+                if (level < _noiseFloor) _noiseFloor += (level - _noiseFloor) * 0.15;
+                else _noiseFloor += (level - _noiseFloor) * 0.003;
+            }
+            double gate = Math.Max(SpeechThresholdMin, _noiseFloor * 2.0);
+            bool boosted = now < _speakBoostUntil;
+            bool speaking = _active && !_released && _fadeStart < 0 && (_smoothedLevel > gate || boosted);
+            if (speaking)
+            {
+                double norm = (_smoothedLevel - gate * 0.4) / 0.03;
+                if (norm < 0) norm = 0;
+                else if (norm > 1) norm = 1;
+                double energy = Math.Max(boosted ? 0.6 : 0.3, norm);
+                _phase += dt * (1.15 + energy * 0.9);
+                if (_phase > 1000) _phase -= 1000;
+                UpdateArcs(_phase, energy);
+                MicScale.ScaleX = MicScale.ScaleY = 1.0 + energy * 0.04;
+            }
+            else
+            {
+                _phase = 0;
+                HideArcs();
+                MicScale.ScaleX = MicScale.ScaleY = 1.0;
+            }
+        }
+
+        private void UpdateArcs(double phase, double energy)
+        {
+            // 左右各三道弧线（内 / 中 / 外）：亮度与缩放依次波动，整体始终清晰可见
+            double opacityFactor = 0.80 + 0.20 * energy;
+            double extraScale = energy * 0.035;
+            for (int i = 0; i < 3; i++)
+            {
+                double p = phase - i * 0.24;
+                p -= Math.Floor(p);
+                double pulse = 0.5 + 0.5 * Math.Cos(Math.PI * 2 * p);
+                double opacity = (0.42 + 0.58 * pulse) * opacityFactor;
+                double s = 0.94 + 0.10 * pulse + extraScale;
+                SetArc(_arcs[i], _arcScales[i], opacity, s);
+                SetArc(_arcs[i + 3], _arcScales[i + 3], opacity, s);
+            }
+        }
+
+        private static void SetArc(UIElement arc, ScaleTransform scale, double opacity, double s)
+        {
+            arc.Opacity = opacity;
+            scale.ScaleX = s;
+            scale.ScaleY = s;
+        }
+
+        private void HideArcs()
+        {
+            for (int i = 0; i < _arcs.Length; i++)
+            {
+                _arcs[i].Opacity = 0;
+                _arcScales[i].ScaleX = 1;
+                _arcScales[i].ScaleY = 1;
+            }
+        }
+
+        private void HideCore()
+        {
+            _timer.Stop();
+            _active = false;
+            _released = false;
+            _hasFinal = false;
+            _fadeStart = -1;
+            _autoFadeAt = -1;
+            _smoothedLevel = 0;
+            _speakBoostUntil = -1;
+            RootPanel.Opacity = 0;
+            HideArcs();
+            SetRecordingLook(false);
+            MicScale.ScaleX = MicScale.ScaleY = 1.0;
+            Hide();
+        }
+
+        // ---------------- 定位：目标窗口所在屏幕底部居中 ----------------
+
+        private void Reposition()
+        {
+            if (!IsVisible || _hwnd == IntPtr.Zero) return;
+            try
+            {
+                var source = PresentationSource.FromVisual(this);
+                if (source == null || source.CompositionTarget == null) return;
+                Matrix m = source.CompositionTarget.TransformToDevice;
+                double dpiX = m.M11 > 0 ? m.M11 : 1.0;
+                double dpiY = m.M22 > 0 ? m.M22 : 1.0;
+
+                // 麦克风圆心在当前窗口中的位置（DIP → 物理像素）
+                Point center = MicHost.TranslatePoint(new Point(MicHost.ActualWidth / 2.0, MicHost.ActualHeight / 2.0), this);
+                double micX = center.X * dpiX;
+                double micY = center.Y * dpiY;
+
+                IntPtr fg = Win32.GetForegroundWindow();
+                var screen = fg != IntPtr.Zero ? System.Windows.Forms.Screen.FromHandle(fg) : System.Windows.Forms.Screen.PrimaryScreen;
+                var wa = screen.WorkingArea; // 物理像素
+
+                int targetX = wa.Left + wa.Width / 2;
+                int targetY = wa.Bottom - (int)Math.Round(90 * dpiY); // 麦克风底边距工作区底边 64px（半径 26px）
+                int x = (int)Math.Round(targetX - micX);
+                int y = (int)Math.Round(targetY - micY);
+
+                // 极窄屏幕或文字很宽时，保证整个悬浮条留在工作区内
+                int winW = (int)Math.Round(ActualWidth * dpiX);
+                int winH = (int)Math.Round(ActualHeight * dpiY);
+                if (x + winW > wa.Right) x = wa.Right - winW;
+                if (x < wa.Left) x = wa.Left;
+                if (y < wa.Top) y = wa.Top;
+
+                Win32.SetWindowPos(_hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+            catch
+            {
+                // 定位失败不影响听写本身
+            }
+        }
+    }
+}

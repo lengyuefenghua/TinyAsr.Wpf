@@ -1,0 +1,443 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using TinyAsr.Wpf.Models;
+using TinyAsr.Wpf.Services;
+
+namespace EngineSmoke
+{
+    internal static class Program
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            string mode = args.Length > 0 ? args[0] : "engine";
+            Console.OutputEncoding = Encoding.UTF8;
+            if (mode == "mic") return TestMic(args);
+            if (mode == "inject") return TestInject();
+            if (mode == "download") return TestDownload();
+            if (mode == "hud") return TestHud(args.Length > 1 ? args[1] : "speak", args.Length > 2 ? int.Parse(args[2]) : 8);
+            if (mode == "commit") return TestCommit();
+            return TestEngine(args.Length > 1 ? args[1] : "scripts\\tts-test.wav");
+        }
+
+        // 识别记录（稿纸时间线）与统计的回归：通过反射调用 MainWindow.Engine_CommitReceived，不弹主窗口
+        private static int TestCommit()
+        {
+            try
+            {
+                var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                if (app.Resources.MergedDictionaries.Count == 0)
+                {
+                    app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/TinyAsr.Wpf;component/Themes/Styles.xaml", UriKind.Absolute)
+                    });
+                }
+                var win = new TinyAsr.Wpf.MainWindow();
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var t = typeof(TinyAsr.Wpf.MainWindow);
+                t.GetField("_sessionPreviewOnly", flags).SetValue(win, true);
+                t.GetField("_recordingUi", flags).SetValue(win, true);
+                var commit = t.GetMethod("Engine_CommitReceived", flags);
+                const string a = "今天下午三点开会，记得带上项目文档。";
+                const string b = "第二句测试。";
+                commit.Invoke(win, new object[] { a });
+                commit.Invoke(win, new object[] { b });
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                var end = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+                end.Tick += (s, e) => { end.Stop(); frame.Continue = false; };
+                end.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+
+                var panel = (System.Windows.Controls.StackPanel)t.GetField("TranscriptPanel", flags).GetValue(win);
+                var count = (System.Windows.Controls.TextBlock)t.GetField("StatCountText", flags).GetValue(win);
+                var chars = (System.Windows.Controls.TextBlock)t.GetField("StatCharsText", flags).GetValue(win);
+                var empty = (System.Windows.Controls.StackPanel)t.GetField("EmptyTranscript", flags).GetValue(win);
+                int expect = a.Length + b.Length;
+                bool ok = panel.Children.Count == 2 && count.Text == "2" && chars.Text == expect.ToString() && empty.Visibility != System.Windows.Visibility.Visible;
+                Console.WriteLine("[commit] records=" + panel.Children.Count + " stats=" + count.Text + " 条 / " + chars.Text + " 字 (expect " + expect + ") emptyHidden=" + (empty.Visibility != System.Windows.Visibility.Visible));
+                var clear = t.GetMethod("BtnClear_Click", flags);
+                clear.Invoke(win, new object[] { win, new System.Windows.RoutedEventArgs() });
+                ok = ok && panel.Children.Count == 0 && count.Text == "0" && chars.Text == "0" && empty.Visibility == System.Windows.Visibility.Visible;
+                Console.WriteLine("[commit] after clear records=" + panel.Children.Count + " stats=" + count.Text + "/" + chars.Text + " -> " + (ok ? "PASS" : "FAIL"));
+                t.GetMethod("Cleanup", flags).Invoke(win, null);
+                return ok ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[commit] FAILED: " + ex);
+                return 2;
+            }
+        }
+
+        // 悬浮识别条视觉自测：不依赖真实麦克风，用合成电平/示例文字驱动真实 OverlayWindow
+        private static int TestHud(string stage, int seconds)
+        {
+            try
+            {
+                var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/TinyAsr.Wpf;component/Themes/Styles.xaml", UriKind.Absolute)
+                });
+                var overlay = new TinyAsr.Wpf.OverlayWindow();
+                bool speaking = stage == "speak" || stage == "final";
+                overlay.LevelProvider = speaking
+                    ? (Func<double>)(() => 0.085 + 0.045 * Math.Sin(Environment.TickCount / 130.0))
+                    : () => 0.0005;
+                overlay.Begin();
+                if (speaking)
+                {
+                    overlay.SetText("今天下午三点开会，记得带上项目文档…");
+                    if (stage == "final")
+                    {
+                        var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+                        t.Tick += (s, e) => { t.Stop(); overlay.Commit("今天下午三点开会，记得带上项目文档。"); };
+                        t.Start();
+                    }
+                }
+                Console.WriteLine("[hud] stage=" + stage + " begin, visible=" + overlay.IsVisible);
+                var probe = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                probe.Tick += (s, e) => Console.WriteLine("[hud] visible=" + overlay.IsVisible);
+                probe.Start();
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                var end = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(Math.Max(1, seconds)) };
+                end.Tick += (s, e) => { end.Stop(); frame.Continue = false; };
+                end.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                Console.WriteLine("[hud] done visible=" + overlay.IsVisible);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[hud] FAILED: " + ex);
+                return 2;
+            }
+        }
+
+        private static string Sha256(string path)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            using (var fs = File.OpenRead(path))
+            {
+                var h = sha.ComputeHash(fs);
+                var sb = new StringBuilder();
+                foreach (var b in h) sb.Append(b.ToString("x2"));
+                sb.Append("  ").Append(Path.GetFileName(path));
+                return sb.ToString();
+            }
+        }
+
+        private static int TestDownload()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "suisheng-dl-test");
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
+            Directory.CreateDirectory(dir);
+            string dest = Path.Combine(dir, "silero_vad.onnx.gz");
+            int reports = 0;
+            var progress = new Progress<DownloadProgressInfo>(p => Interlocked.Increment(ref reports));
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                ModelDownloader.DownloadAsync("silero_vad.onnx.gz", dest, progress, CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[download] FAILED: " + ex.GetBaseException().Message);
+                return 2;
+            }
+            sw.Stop();
+            long len = new FileInfo(dest).Length;
+            string hash = Sha256(dest);
+            // 可选：设置 TINYASR_TEST_MODEL_DIR 指向一份已知的模型目录时，顺便校验下载文件与本机副本一致
+            string localDir = Environment.GetEnvironmentVariable("TINYASR_TEST_MODEL_DIR");
+            string localPath = string.IsNullOrWhiteSpace(localDir) ? null : Path.Combine(localDir, "silero_vad.onnx.gz");
+            bool same = string.IsNullOrEmpty(localPath) || !File.Exists(localPath) || hash == Sha256(localPath);
+            Console.WriteLine("[download] bytes=" + len + " in " + sw.ElapsedMilliseconds + " ms, progress reports=" + reports);
+            Console.WriteLine("[download] sha256=" + hash + " matchesLocal=" + (string.IsNullOrEmpty(localPath) || !File.Exists(localPath) ? "skipped" : same.ToString()));
+
+            // 取消测试
+            string dest2 = Path.Combine(dir, "cancel-ja.tzf.gz");
+            var cts = new CancellationTokenSource();
+            var task = ModelDownloader.DownloadAsync("ja.tzf.gz", dest2, null, cts.Token);
+            Thread.Sleep(400);
+            cts.Cancel();
+            bool canceled = false;
+            try { task.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { canceled = true; }
+            catch (AggregateException ae) { canceled = ae.GetBaseException() is OperationCanceledException; }
+            catch (Exception ex) { Console.WriteLine("[download] cancel unexpected: " + ex.GetType().Name + " " + ex.Message); }
+            bool clean = !File.Exists(dest2) && !File.Exists(dest2 + ".part");
+            Console.WriteLine("[download] cancel canceled=" + canceled + " filesCleaned=" + clean);
+            int rc = len == 1936861 && same && reports > 0 && canceled && clean ? 0 : 3;
+            Console.WriteLine("[download] " + (rc == 0 ? "PASS" : "FAIL"));
+            return rc;
+        }
+
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private static bool ForceForeground(IntPtr hwnd)
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == hwnd) return true;
+            uint pid;
+            uint fgThread = GetWindowThreadProcessId(fg, out pid);
+            uint myThread = GetCurrentThreadId();
+            bool attached = AttachThreadInput(myThread, fgThread, true);
+            // 轻点 Alt 解除系统的前台锁定（否则后台线程的 SetForegroundWindow 会被忽略）
+            keybd_event(0x12, 0, 0, UIntPtr.Zero);
+            keybd_event(0x12, 0, 2, UIntPtr.Zero);
+            BringWindowToTop(hwnd);
+            bool ok = SetForegroundWindow(hwnd);
+            if (attached) AttachThreadInput(myThread, fgThread, false);
+            return ok;
+        }
+
+        private static void Pump(int ms)
+        {
+            var end = Environment.TickCount + ms;
+            while (Environment.TickCount < end)
+            {
+                System.Windows.Forms.Application.DoEvents();
+                Thread.Sleep(10);
+            }
+        }
+
+        private static void EnsureForeground(System.Windows.Forms.Form form, System.Windows.Forms.TextBox tb)
+        {
+            for (int i = 0; i < 40 && GetForegroundWindow() != form.Handle; i++)
+            {
+                ForceForeground(form.Handle);
+                form.Activate();
+                tb.Focus();
+                Pump(80);
+            }
+            Pump(150);
+        }
+
+        private static int TestInject()
+        {
+            var form = new System.Windows.Forms.Form { Width = 520, Height = 140, TopMost = true, StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen, Text = "InjectTarget" };
+            var tb = new System.Windows.Forms.TextBox { Multiline = true, Dock = System.Windows.Forms.DockStyle.Fill, Font = new System.Drawing.Font("Microsoft YaHei UI", 12f) };
+            form.Controls.Add(tb);
+            form.Show();
+            form.TopMost = true;
+            // 测试宿主（终端/桌面代理）可能短暂抢回前台，重试直到测试窗体成为前台窗口
+            EnsureForeground(form, tb);
+            Console.WriteLine("[inject] form.Handle=0x" + form.Handle.ToString("X") + " foreground=0x" + GetForegroundWindow().ToString("X") + " fgPid=" + TinyAsr.Wpf.Native.Win32.GetForegroundProcessId() + " myPid=" + Process.GetCurrentProcess().Id);
+
+            string r1 = "", clipAfter = "";
+            try { System.Windows.Clipboard.SetText("原始剪贴板C"); } catch { }
+            var injector = new TextInjector();
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                EnsureForeground(form, tb);
+                injector.EnqueueText("剪贴板XYZ", "paste");
+                Pump(1200);
+                r1 = tb.Text;
+                if (r1 == "剪贴板XYZ") break;
+                // 焦点在粘贴途中被抢走时重试一次（并恢复测试用的原始剪贴板文本）
+                try { System.Windows.Clipboard.SetText("原始剪贴板C"); } catch { }
+            }
+            try { clipAfter = System.Windows.Clipboard.GetText(); } catch (Exception ex) { clipAfter = "ERR " + ex.Message; }
+
+            injector.EnqueueText("只复制", "clipboard");
+            Pump(500);
+            string clipOnly = "";
+            try { clipOnly = System.Windows.Clipboard.GetText(); } catch { }
+            string r3 = tb.Text;
+
+            Console.WriteLine("[inject] after paste: [" + r1 + "] | clipboard restored: " + clipAfter);
+            Console.WriteLine("[inject] after clipboard-only: textbox=[" + r3 + "] clipboard=[" + clipOnly + "]");
+            injector.Dispose();
+            form.Close();
+            // 注：直接打字（SendInput Unicode）在中文输入法激活时会被 IME 接管（测试机的微软拼音会把字母转成候选词），
+            // 因此默认改为剪贴板粘贴；这里只验证粘贴与仅复制路径。
+            bool ok = r1 == "剪贴板XYZ" && clipAfter == "原始剪贴板C" && r3 == r1 && clipOnly == "只复制";
+            Console.WriteLine("[inject] " + (ok ? "PASS" : "FAIL"));
+            return ok ? 0 : 2;
+        }
+
+        // ---------------- WAV ----------------
+        private static float[] ReadWav16kMono(string path)
+        {
+            byte[] b = File.ReadAllBytes(path);
+            int pos = 12;
+            int rate = 0, channels = 0, bits = 0;
+            int dataPos = -1, dataLen = 0;
+            while (pos + 8 <= b.Length)
+            {
+                string id = Encoding.ASCII.GetString(b, pos, 4);
+                int size = BitConverter.ToInt32(b, pos + 4);
+                if (id == "fmt ")
+                {
+                    channels = BitConverter.ToInt16(b, pos + 10);
+                    rate = BitConverter.ToInt32(b, pos + 12);
+                    bits = BitConverter.ToInt16(b, pos + 22);
+                }
+                else if (id == "data")
+                {
+                    dataPos = pos + 8;
+                    dataLen = Math.Min(size, b.Length - dataPos);
+                    break;
+                }
+                pos += 8 + size + (size & 1);
+            }
+            if (dataPos < 0 || bits != 16) throw new Exception("unsupported wav");
+            int total = dataLen / 2;
+            var raw = new float[total];
+            for (int i = 0; i < total; i++)
+            {
+                short s = BitConverter.ToInt16(b, dataPos + i * 2);
+                raw[i] = s / 32768f;
+            }
+            if (channels > 1)
+            {
+                var mono = new float[total / channels];
+                for (int i = 0; i < mono.Length; i++)
+                {
+                    float sum = 0;
+                    for (int c = 0; c < channels; c++) sum += raw[i * channels + c];
+                    mono[i] = sum / channels;
+                }
+                raw = mono;
+            }
+            if (rate == 16000) return raw;
+            // 线性重采样到 16k
+            double step = rate / 16000.0;
+            int outN = (int)(raw.Length / step);
+            var res = new float[outN];
+            for (int i = 0; i < outN; i++)
+            {
+                double p = i * step;
+                int k = (int)p;
+                double f = p - k;
+                float a = raw[Math.Min(k, raw.Length - 1)];
+                float c = raw[Math.Min(k + 1, raw.Length - 1)];
+                res[i] = (float)(a + (c - a) * f);
+            }
+            return res;
+        }
+
+        // ---------------- Engine ----------------
+        private static int TestEngine(string wavRel)
+        {
+            string repo = FindRepoRoot();
+            string wav = Path.IsPathRooted(wavRel) ? wavRel : Path.Combine(repo, wavRel);
+            var samples = ReadWav16kMono(wav);
+            Console.WriteLine("[engine] wav samples @16k = " + samples.Length + " (" + (samples.Length / 16000.0).ToString("0.00") + " s)");
+
+            string err1, err2;
+            string modelDir = Environment.GetEnvironmentVariable("TINYASR_TEST_MODEL_DIR");
+            if (string.IsNullOrWhiteSpace(modelDir)) modelDir = AppSettings.DefaultModelDir();
+            string rawAsr = ModelStore.EnsureRawFile(Path.Combine(modelDir, "zh.tzf.gz"), AppSettings.CacheDir, out err1);
+            string rawVad = ModelStore.EnsureRawFile(Path.Combine(modelDir, "silero_vad.onnx.gz"), AppSettings.CacheDir, out err2);
+            if (rawAsr == null || rawVad == null)
+            {
+                Console.WriteLine("prepare failed: " + (err1 ?? err2) + " (模型目录: " + modelDir + "；可先用程序下载模型，或设置 TINYASR_TEST_MODEL_DIR)");
+                return 2;
+            }
+
+            var ready = new ManualResetEventSlim(false);
+            var recording = new ManualResetEventSlim(false);
+            var done = new ManualResetEventSlim(false);
+            var commits = new List<string>();
+            int commitCount = 0;
+            var engine = new AsrEngine();
+            engine.StateChanged += (st, msg) =>
+            {
+                Console.WriteLine("[state] " + st + " " + msg);
+                if (st == EngineState.Ready) { if (done.IsSet || commitCount > 0) done.Set(); else ready.Set(); }
+                if (st == EngineState.Recording) recording.Set();
+                if (st == EngineState.Error) { Console.WriteLine("[error] " + msg); done.Set(); ready.Set(); }
+            };
+            engine.PartialReceived += t => { if (!string.IsNullOrEmpty(t)) Console.WriteLine("[partial] " + t); };
+            engine.CommitReceived += t => { commitCount++; commits.Add(t); Console.WriteLine("[commit] " + t); };
+
+            engine.ReloadModel(rawAsr, rawVad, 4);
+            if (!ready.Wait(20000)) { Console.WriteLine("model load timeout"); return 3; }
+
+            engine.BeginSession();
+            if (!recording.Wait(5000)) { Console.WriteLine("session start failed"); return 4; }
+            var sw = Stopwatch.StartNew();
+            // 按 40ms 一帧喂入，模拟实时
+            for (int off = 0; off < samples.Length; off += 640)
+            {
+                int n = Math.Min(640, samples.Length - off);
+                var frame = new float[n];
+                Array.Copy(samples, off, frame, 0, n);
+                engine.PushAudio(frame);
+                if (sw.ElapsedMilliseconds < samples.Length / 16) Thread.Sleep(1);
+            }
+            engine.EndSession(false);
+            if (!done.Wait(20000)) { Console.WriteLine("finish timeout"); return 5; }
+            Thread.Sleep(300);
+            Console.WriteLine("[result] commits=" + commits.Count + " -> " + string.Join(" | ", commits));
+            engine.Dispose();
+            return commits.Count > 0 ? 0 : 6;
+        }
+
+        private static string FindRepoRoot()
+        {
+            string dir = AppDomain.CurrentDomain.BaseDirectory;
+            for (int i = 0; i < 8 && dir != null; i++)
+            {
+                if (File.Exists(Path.Combine(dir, "TinyAsr.Wpf.sln")) || Directory.Exists(Path.Combine(dir, "src")) && Directory.Exists(Path.Combine(dir, "native"))) return dir;
+                var parent = Directory.GetParent(dir);
+                dir = parent != null ? parent.FullName : null;
+            }
+            return Directory.GetCurrentDirectory();
+        }
+
+        // ---------------- 麦克风采集检查 ----------------
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        private static extern bool sndPlaySound(string lpszSound, uint fuSound);
+
+        private static int TestMic(string[] args)
+        {
+            int seconds = 5;
+            if (args.Length > 1) int.TryParse(args[1], out seconds);
+            int frames = 0, loudFrames = 0;
+            double maxRms = 0, sumRms = 0;
+            var capture = new AudioCapture();
+            capture.FrameReady += f =>
+            {
+                double sum = 0;
+                for (int i = 0; i < f.Length; i++) sum += f[i] * f[i];
+                double rms = Math.Sqrt(sum / f.Length);
+                Interlocked.Increment(ref frames);
+                if (rms > 0.01) Interlocked.Increment(ref loudFrames);
+                lock (capture)
+                {
+                    if (rms > maxRms) maxRms = rms;
+                    sumRms += rms;
+                }
+            };
+            string err;
+            bool ok = capture.Start(out err);
+            Console.WriteLine("[mic] start=" + ok + " err=" + (err ?? "-") + " rate=" + capture.CaptureRate + " label=" + capture.DeviceLabel);
+            if (!ok) return 2;
+            string wav = args.Length > 2 ? args[2] : Path.Combine(FindRepoRoot(), "scripts\\tts-test.wav");
+            // 异步播放 wav 并同时采集
+            bool played = sndPlaySound(wav, 0x00020000 | 0x00000001); // SND_ASYNC | SND_FILENAME
+            Console.WriteLine("[mic] playing " + wav + " -> " + played);
+            Thread.Sleep(seconds * 1000);
+            sndPlaySound(null, 0);
+            capture.Dispose();
+            int n = frames;
+            Console.WriteLine("[mic] frames=" + n + " loudFrames=" + loudFrames + " avgRms=" + (n > 0 ? sumRms / n : 0).ToString("0.0000") + " maxRms=" + maxRms.ToString("0.0000"));
+            return n > 0 ? 0 : 3;
+        }
+    }
+}

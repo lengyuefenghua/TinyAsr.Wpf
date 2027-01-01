@@ -1,0 +1,539 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+using TinyAsr.Wpf.Native;
+
+namespace TinyAsr.Wpf.Services
+{
+    public enum TriggerSignal
+    {
+        Start,
+        Stop,
+        Cancel,
+        ShortSpace,
+    }
+
+    /// <summary>
+    /// 全局触发：低级键盘钩子 WH_KEYBOARD_LL + 独立管理线程。
+    ///
+    /// 触发键（四选一）：
+    ///   rctrl / ralt —— 按住开始，松开结束；触发键本身（仅右 Ctrl / 右 Alt）被吞掉，不会传给目标程序，
+    ///                   避免右 Alt 弹出浏览器菜单 / 触发 AltGr 等快捷键冲突；期间按其它键或点鼠标视为组合键取消
+    ///   menu         —— 按住菜单键（VK_APPS），按键被吞掉，不会弹出右键菜单
+    ///   space        —— 按下即吞掉；到达阈值开始录音，未到阈值松开则补发一个普通空格
+    ///
+    /// 规则：Esc 在录音中按下 → 取消（并吞掉）。
+    /// 注意：被钩子吞掉的触发键不会更新 GetAsyncKeyState（系统收不到该键），
+    /// 所以松开判定完全依赖钩子事件，并用 _triggerHeld 区分“自动重复”和“新一次按下”。
+    /// </summary>
+    public sealed class TriggerService : IDisposable
+    {
+        public const int VkSpace = 0x20;
+        public const int VkMenu = 0x5D;
+        public const int VkEscape = 0x1B;
+        public const int VkRControl = 0xA3;
+        public const int VkRMenu = 0xA5;
+
+        public event Action<TriggerSignal> Signaled;
+        public event Action<string> Failed;
+
+        private volatile string _trigger = "rctrl";
+        private volatile int _thresholdMs = 350;
+        private volatile bool _sessionActive;
+        private volatile bool _disposed;
+        private volatile bool _resetRequested;
+        private string _activeTrigger = "rctrl";
+
+        public string TriggerKey
+        {
+            get { return _trigger; }
+            set { _trigger = Normalize(value); }
+        }
+
+        public int SpaceThresholdMs
+        {
+            get { return _thresholdMs; }
+            set { _thresholdMs = Math.Max(150, Math.Min(1500, value)); }
+        }
+
+        public string LastError { get; private set; }
+
+        // ---------------- 钩子 ----------------
+        private delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct KBDLLHOOKSTRUCT
+        {
+            public uint vkCode;
+            public uint scanCode;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int ptX;
+            public int ptY;
+        }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        private static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostThreadMessage(uint idThread, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr GetModuleHandle(string lpModuleName);
+
+        private const int WH_KEYBOARD_LL = 13;
+        private const int WM_KEYDOWN = 0x0100;
+        private const int WM_KEYUP = 0x0101;
+        private const int WM_SYSKEYDOWN = 0x0104;
+        private const int WM_SYSKEYUP = 0x0105;
+        private const uint WM_QUIT = 0x0012;
+        private const uint LLKHF_INJECTED = 0x10;
+
+        private struct KeyEvt
+        {
+            public uint Vk;
+            public bool Down;
+            public bool Up;
+        }
+
+        private enum Phase
+        {
+            Idle,
+            Active,            // 修饰键触发中（rctrl / ralt / menu）
+            ChordCancelled,    // 已按组合键取消，等待触发键松开
+            SpaceHeld,         // 空格按下但未到阈值
+            SpaceRecording,    // 空格长按已开始录音
+            SpaceConsumed,     // 未到阈值时按了其它键：已补发空格，等待空格松开
+        }
+
+        private readonly ConcurrentQueue<KeyEvt> _events = new ConcurrentQueue<KeyEvt>();
+        // 仅用于自动化 UI 测试：默认忽略 SendInput 产生的注入按键，设置该环境变量后放行
+        private readonly bool _acceptInjected = Environment.GetEnvironmentVariable("SUISHENG_TEST_INJECTED") == "1";
+        private readonly LowLevelKeyboardProc _proc;
+        private Thread _hookThread;
+        private Thread _managerThread;
+        private uint _hookThreadId;
+        private IntPtr _hook = IntPtr.Zero;
+        private readonly ManualResetEventSlim _hookReady = new ManualResetEventSlim(false);
+        private Phase _phase = Phase.Idle;
+        private bool _triggerHeld; // 逻辑按住状态：由钩子的 down / up 事件维护（被吞掉的键查不到系统按键状态）
+        private int _lastTriggerDownTick;
+        private readonly Stopwatch _spaceWatch = new Stopwatch();
+        private bool _started;
+
+        public TriggerService()
+        {
+            _proc = HookProc;
+        }
+
+        public static string Normalize(string value)
+        {
+            switch (value)
+            {
+                case "ralt":
+                case "menu":
+                case "space":
+                    return value;
+                default:
+                    return "rctrl";
+            }
+        }
+
+        public void Start()
+        {
+            if (_started || _disposed) return;
+            _started = true;
+            _hookThread = new Thread(HookThread) { IsBackground = true, Name = "tinyasr-keyhook" };
+            _hookThread.Start();
+            _hookReady.Wait(1500);
+            _managerThread = new Thread(ManagerLoop) { IsBackground = true, Name = "tinyasr-trigger" };
+            _managerThread.Start();
+        }
+
+        private void HookThread()
+        {
+            _hookThreadId = GetCurrentThreadId();
+            IntPtr hMod = GetModuleHandle(null);
+            _hook = SetWindowsHookEx(WH_KEYBOARD_LL, _proc, hMod, 0);
+            if (_hook == IntPtr.Zero)
+            {
+                LastError = "安装全局键盘钩子失败（错误码 " + Marshal.GetLastWin32Error() + "）";
+                _hookReady.Set();
+                var f = Failed;
+                if (f != null) f(LastError);
+                return;
+            }
+            _hookReady.Set();
+
+            MSG msg;
+            while (!_disposed && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                TranslateMessage(ref msg);
+                DispatchMessage(ref msg);
+            }
+            if (_hook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_hook);
+                _hook = IntPtr.Zero;
+            }
+        }
+
+        private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                try
+                {
+                    var k = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                    if ((k.flags & LLKHF_INJECTED) == 0 || _acceptInjected)
+                    {
+                        int m = wParam.ToInt32();
+                        bool down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+                        bool up = m == WM_KEYUP || m == WM_SYSKEYUP;
+                        if (down || up)
+                        {
+                            uint vk = k.vkCode;
+                            string trig = _trigger;
+
+                            // 长按空格模式：吞掉所有空格按下/抬起/重复，由管理线程决定“补发空格”还是“开始录音”
+                            if (trig == "space" && vk == VkSpace)
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = vk, Down = down, Up = up });
+                                return (IntPtr)1;
+                            }
+
+                            // 右 Ctrl / 右 Alt 触发键：吞掉按下 / 抬起 / 自动重复，不传给目标窗口。
+                            // 否则右 Alt 会让浏览器激活菜单栏或产生 AltGr 字符，随后的 Ctrl+V 就落不到输入框里。
+                            if ((trig == "ralt" && vk == VkRMenu) || (trig == "rctrl" && vk == VkRControl))
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = vk, Down = down, Up = up });
+                                return (IntPtr)1;
+                            }
+
+                            // 菜单键模式：吞掉菜单键，避免目标程序弹出右键菜单
+                            if (trig == "menu" && vk == VkMenu)
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = vk, Down = down, Up = up });
+                                return (IntPtr)1;
+                            }
+
+                            // 录音中按 Esc：取消并吞掉
+                            if (vk == VkEscape && down && _sessionActive)
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = vk, Down = true, Up = false });
+                                return (IntPtr)1;
+                            }
+
+                            _events.Enqueue(new KeyEvt { Vk = vk, Down = down, Up = up });
+                        }
+                    }
+                }
+                catch
+                {
+                    // 钩子回调里不能抛异常
+                }
+            }
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        // ---------------- 管理线程 ----------------
+
+        private void ManagerLoop()
+        {
+            while (!_disposed)
+            {
+                KeyEvt e;
+                while (_events.TryDequeue(out e))
+                {
+                    try { HandleKey(e); } catch { }
+                }
+                try { Tick(); } catch { }
+                Thread.Sleep(8);
+            }
+        }
+
+        private static uint VkFor(string trigger)
+        {
+            switch (trigger)
+            {
+                case "ralt": return VkRMenu;
+                case "menu": return VkMenu;
+                case "space": return VkSpace;
+                default: return VkRControl;
+            }
+        }
+
+        private void Emit(TriggerSignal signal)
+        {
+            var h = Signaled;
+            if (h != null) h(signal);
+        }
+
+        private void HandleKey(KeyEvt e)
+        {
+            if (_resetRequested)
+            {
+                bool wasActive = _sessionActive;
+                _resetRequested = false;
+                _phase = Phase.Idle;
+                _sessionActive = false;
+                _triggerHeld = false;
+                if (wasActive) Emit(TriggerSignal.Cancel);
+            }
+
+            string trig = _trigger;
+            uint trigVk = VkFor(trig);
+
+            if (trig == "space")
+            {
+                if (e.Vk == VkSpace)
+                {
+                    if (e.Down)
+                    {
+                        bool repeat = _triggerHeld && unchecked(Environment.TickCount - _lastTriggerDownTick) <= 1300;
+                        _lastTriggerDownTick = Environment.TickCount;
+                        _triggerHeld = true;
+                        if (!repeat)
+                        {
+                            if (_phase != Phase.Idle && _phase != Phase.ChordCancelled)
+                            {
+                                if (_phase == Phase.SpaceRecording)
+                                {
+                                    _sessionActive = false;
+                                    Emit(TriggerSignal.Cancel);
+                                }
+                                _phase = Phase.Idle;
+                                _sessionActive = false;
+                            }
+                            _activeTrigger = trig;
+                            _phase = Phase.SpaceHeld;
+                            _spaceWatch.Restart();
+                        }
+                        return; // 自动重复忽略
+                    }
+                    if (e.Up)
+                    {
+                        _triggerHeld = false;
+                        if (_phase == Phase.SpaceHeld)
+                        {
+                            _phase = Phase.Idle;
+                            _sessionActive = false;
+                            Emit(TriggerSignal.ShortSpace);
+                        }
+                        else if (_phase == Phase.SpaceRecording)
+                        {
+                            _phase = Phase.Idle;
+                            _sessionActive = false;
+                            Emit(TriggerSignal.Stop);
+                        }
+                        else if (_phase == Phase.SpaceConsumed || _phase == Phase.ChordCancelled)
+                        {
+                            _phase = Phase.Idle;
+                            _sessionActive = false;
+                        }
+                    }
+                    return;
+                }
+
+                if (e.Down)
+                {
+                    // 空格按住期间按了其它键
+                    if (_phase == Phase.SpaceHeld)
+                    {
+                        Emit(TriggerSignal.ShortSpace);
+                        _phase = Phase.SpaceConsumed;
+                        return;
+                    }
+                    if (_phase == Phase.SpaceRecording)
+                    {
+                        CancelByChord();
+                        return;
+                    }
+                }
+                return;
+            }
+
+            // 修饰键触发（rctrl / ralt / menu）
+            if (e.Vk == trigVk)
+            {
+                if (e.Down)
+                {
+                    bool repeat = _triggerHeld && unchecked(Environment.TickCount - _lastTriggerDownTick) <= 1300;
+                    _lastTriggerDownTick = Environment.TickCount;
+                    _triggerHeld = true;
+                    if (!repeat)
+                    {
+                        // 上一轮 keyup 丢失（UAC / 锁屏）时可能还停留在 Active / ChordCancelled：新一次按下重新开始
+                        if (_phase != Phase.Idle)
+                        {
+                            if (_phase == Phase.Active)
+                            {
+                                _sessionActive = false;
+                                Emit(TriggerSignal.Cancel);
+                            }
+                            _phase = Phase.Idle;
+                            _sessionActive = false;
+                        }
+                        _activeTrigger = trig;
+                        _phase = Phase.Active;
+                        _sessionActive = true;
+                        Emit(TriggerSignal.Start);
+                    }
+                    return; // 自动重复忽略
+                }
+                if (e.Up)
+                {
+                    _triggerHeld = false;
+                    if (_phase == Phase.Active)
+                    {
+                        _phase = Phase.Idle;
+                        _sessionActive = false;
+                        Emit(TriggerSignal.Stop);
+                    }
+                    else if (_phase == Phase.ChordCancelled)
+                    {
+                        _phase = Phase.Idle;
+                        _sessionActive = false;
+                    }
+                    return;
+                }
+                return;
+            }
+
+            // 其它键：按住触发键期间按下 → 视为组合键，取消本次听写
+            if (e.Down && _phase == Phase.Active)
+            {
+                CancelByChord();
+            }
+        }
+
+        private void CancelByChord()
+        {
+            _phase = Phase.ChordCancelled;
+            _sessionActive = false;
+            Emit(TriggerSignal.Cancel);
+        }
+
+        private static bool IsDown(int vk)
+        {
+            return (Win32.GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+
+        private static bool MousePressed()
+        {
+            return IsDown(0x01) || IsDown(0x02) || IsDown(0x04) || IsDown(0x05) || IsDown(0x06);
+        }
+
+        private void Tick()
+        {
+            string trig = _trigger;
+
+            // 切换触发键时重置状态机
+            if (_phase != Phase.Idle && _activeTrigger != trig)
+            {
+                bool wasActive = _sessionActive;
+                _phase = Phase.Idle;
+                _sessionActive = false;
+                _triggerHeld = false;
+                if (wasActive) Emit(TriggerSignal.Cancel);
+            }
+
+            if (_resetRequested)
+            {
+                _resetRequested = false;
+                bool wasActive = _sessionActive;
+                _phase = Phase.Idle;
+                _sessionActive = false;
+                _triggerHeld = false;
+                if (wasActive) Emit(TriggerSignal.Cancel);
+            }
+
+            // 长按空格达到阈值 -> 开始录音
+            if (_phase == Phase.SpaceHeld)
+            {
+                if (MousePressed())
+                {
+                    // 空格尚未到阈值时点鼠标：与“按住空格期间按其它键”一致，按短按补一个空格并结束本次按住
+                    Emit(TriggerSignal.ShortSpace);
+                    _phase = Phase.SpaceConsumed;
+                }
+                else if (_spaceWatch.ElapsedMilliseconds >= _thresholdMs)
+                {
+                    if (_triggerHeld)
+                    {
+                        _phase = Phase.SpaceRecording;
+                        _sessionActive = true;
+                        Emit(TriggerSignal.Start);
+                    }
+                    else
+                    {
+                        _phase = Phase.Idle;
+                        Emit(TriggerSignal.ShortSpace);
+                    }
+                }
+            }
+
+            // 按住期间点击鼠标 -> 视为组合操作，取消
+            if (_phase == Phase.Active || _phase == Phase.SpaceRecording)
+            {
+                if (MousePressed())
+                {
+                    CancelByChord();
+                }
+            }
+
+            // 触发键已被钩子吞掉，系统按键状态（GetAsyncKeyState）不再更新，
+            // 松开与丢失 keyup 的恢复都由 HandleKey 里的 down / up 事件负责，这里不再轮询触发键。
+        }
+
+        /// <summary>强制回到空闲状态；如果正在录音则发出 Cancel。</summary>
+        public void Reset()
+        {
+            _resetRequested = true;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try
+            {
+                if (_hookThreadId != 0) PostThreadMessage(_hookThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
+            try { if (_hookThread != null) _hookThread.Join(500); } catch { }
+            try { if (_managerThread != null) _managerThread.Join(500); } catch { }
+        }
+    }
+}

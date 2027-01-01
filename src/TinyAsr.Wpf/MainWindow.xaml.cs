@@ -1,0 +1,974 @@
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using TinyAsr.Wpf.Models;
+using TinyAsr.Wpf.Native;
+using TinyAsr.Wpf.Services;
+
+namespace TinyAsr.Wpf
+{
+    public partial class MainWindow : Window
+    {
+        private readonly AppSettings _settings;
+        private readonly AsrEngine _engine;
+        private readonly TextInjector _injector;
+        private readonly TriggerService _trigger;
+        private readonly AudioCapture _mic;
+        private readonly TrayService _tray;
+        private OverlayWindow _overlay;
+
+        private readonly DispatcherTimer _toastTimer;
+        private readonly DispatcherTimer _pollTimer;
+        private readonly DispatcherTimer _meterTimer;
+        private readonly Random _rng = new Random();
+
+        private bool _uiReady;
+        private bool _applying;
+        private bool _cleanedUp;
+        private bool _exiting;
+        private string _modelDir;
+        private EngineState _engineState = EngineState.NoModel;
+
+        // 录音 / 试听状态
+        private volatile bool _recordingUi;
+        private volatile bool _sessionIsTest;
+        private volatile bool _sessionPreviewOnly;
+        private volatile string _lastTypedTarget = "";
+        private volatile string _partialText = "";
+
+        public MainWindow()
+        {
+            InitializeComponent();
+
+            Loaded += MainWindow_Loaded;
+            Closing += MainWindow_Closing;
+            StateChanged += MainWindow_StateChanged;
+
+            _settings = AppSettings.Load();
+            _settings.Normalize();
+            _modelDir = _settings.ResolveModelDir();
+            try { System.IO.Directory.CreateDirectory(_modelDir); } catch { }
+
+            _engine = new AsrEngine();
+            _injector = new TextInjector();
+            _trigger = new TriggerService { TriggerKey = _settings.Trigger, SpaceThresholdMs = _settings.SpaceThresholdMs };
+            _mic = new AudioCapture();
+            _tray = new TrayService();
+
+            // 事件订阅
+            _engine.StateChanged += Engine_StateChanged;
+            _engine.PartialReceived += Engine_PartialReceived;
+            _engine.CommitReceived += Engine_CommitReceived;
+            _engine.LangsChanged += Engine_LangsChanged;
+            _injector.Feedback += Injector_Feedback;
+            _trigger.Signaled += Trigger_Signaled;
+            _trigger.Failed += Trigger_Failed;
+            _mic.FrameReady += Mic_FrameReady;
+            _tray.ShowRequested += () => Dispatcher.BeginInvoke(new Action(ShowMainWindow));
+            _tray.ToggleRequested += () => Dispatcher.BeginInvoke(new Action(ToggleDictationFromTray));
+            _tray.ExitRequested += () => Dispatcher.BeginInvoke(new Action(ExitApplication));
+
+            _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.8) };
+            _toastTimer.Tick += (s, e) => { _toastTimer.Stop(); ToastBorder.Visibility = Visibility.Collapsed; };
+
+            _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            _pollTimer.Tick += (s, e) =>
+            {
+                if (!_recordingUi) TargetText.Text = Win32.DescribeForegroundWindow();
+            };
+
+            _meterTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(70) };
+            _meterTimer.Tick += (s, e) => UpdateMeter();
+
+            InitMeter();
+
+            try
+            {
+                var ver = Assembly.GetExecutingAssembly().GetName().Version;
+                AboutVersionText.Text = ver != null ? (ver.Major + "." + ver.Minor + "." + ver.Build) : "0.1.0";
+            }
+            catch { }
+            try
+            {
+                AboutEngineText.Text = "tinyasr C API · version " + TinyAsrNative.Version();
+            }
+            catch (Exception ex)
+            {
+                AboutEngineText.Text = "tinyasr.dll 加载失败";
+                ShowToast("无法加载 tinyasr.dll：" + ex.Message);
+            }
+
+            _uiReady = true;
+            ApplySettingsToUi();
+            RefreshModelUi();
+            UpdateRuntimeUi();
+        }
+
+        // ==================== 生命周期 ====================
+
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            try
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                int dark = 1;
+                Win32.DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                int corner = 2; // DWMWCP_ROUND
+                Win32.DwmSetWindowAttribute(hwnd, 33, ref corner, sizeof(int));
+            }
+            catch { }
+        }
+
+        private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+        {
+            _pollTimer.Start();
+            _meterTimer.Start();
+            TargetText.Text = Win32.DescribeForegroundWindow();
+
+            if (_mic.Start(out string micError))
+            {
+                RtMicText.Text = _mic.DeviceLabel;
+            }
+            else
+            {
+                RtMicText.Text = "不可用";
+                ShowToast("麦克风打开失败：" + (micError ?? "未知错误"));
+            }
+
+            _trigger.Start();
+            if (!string.IsNullOrEmpty(_trigger.LastError)) ShowToast(_trigger.LastError);
+
+            // 修正开机启动方式（程序移动过目录 / 管理员模式切换后，把启动项同步为当前路径与权限方案）
+            try { Task.Run(() => StartupService.SyncOnStartup(_settings.AutoStart, _settings.RunAsAdmin)); } catch { }
+
+            if (App.ElevationDeclined && !App.StartMinimized)
+            {
+                ShowToast("未获得管理员权限：当前以标准权限运行，无法向管理员窗口输入文字");
+            }
+
+            LoadCurrentModel();
+            UpdateRuntimeUi();
+        }
+
+        private void MainWindow_Closing(object sender, CancelEventArgs e)
+        {
+            if (_exiting) return;
+            if (_settings.CloseToTray)
+            {
+                e.Cancel = true;
+                Hide();
+                _tray.ShowBalloon("随声听写", "已最小化到托盘，右键托盘图标可退出。");
+            }
+            else
+            {
+                _exiting = true;
+                Cleanup();
+            }
+        }
+
+        protected override void OnClosed(EventArgs e)
+        {
+            Cleanup();
+            base.OnClosed(e);
+            try { Application.Current.Shutdown(); } catch { }
+        }
+
+        private void Cleanup()
+        {
+            if (_cleanedUp) return;
+            _cleanedUp = true;
+            try { _settings.Save(); } catch { }
+            try { _toastTimer.Stop(); } catch { }
+            try { _pollTimer.Stop(); } catch { }
+            try { _meterTimer.Stop(); } catch { }
+            foreach (var cts in _downloadCts.Values) { try { cts.Cancel(); } catch { } }
+            if (_vadCts != null) { try { _vadCts.Cancel(); } catch { } }
+            try
+            {
+                if (_overlay != null)
+                {
+                    _overlay.LevelProvider = null;
+                    _overlay.Close();
+                    _overlay = null;
+                }
+            }
+            catch { }
+            try { _trigger.Dispose(); } catch { }
+            try { _mic.Dispose(); } catch { }
+            try { _engine.Dispose(); } catch { }
+            try { _injector.Dispose(); } catch { }
+            try { _tray.Dispose(); } catch { }
+        }
+
+        private void ExitApplication()
+        {
+            _exiting = true;
+            if (_engine.State == EngineState.Recording) _engine.EndSession(true);
+            Cleanup();
+            try { Close(); } catch { }
+            try { Application.Current.Shutdown(); } catch { }
+        }
+
+        public void ShowMainWindow()
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            try { Topmost = true; Topmost = false; } catch { }
+            Focus();
+        }
+
+        public void ShowError(string message)
+        {
+            ShowToast(message);
+        }
+
+        private void ShowToast(string message)
+        {
+            if (!_uiReady) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action<string>(ShowToast), message);
+                return;
+            }
+            ToastText.Text = message ?? "";
+            ToastBorder.Visibility = Visibility.Visible;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        }
+
+        // ==================== 标题栏 ====================
+
+        private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ClickCount == 2)
+            {
+                ToggleMaximize();
+                return;
+            }
+            if (e.ButtonState == MouseButtonState.Pressed)
+            {
+                try { DragMove(); } catch { }
+            }
+        }
+
+        private void BtnMin_Click(object sender, RoutedEventArgs e)
+        {
+            WindowState = WindowState.Minimized;
+        }
+
+        private void BtnMax_Click(object sender, RoutedEventArgs e)
+        {
+            ToggleMaximize();
+        }
+
+        private void BtnClose_Click(object sender, RoutedEventArgs e)
+        {
+            Close();
+        }
+
+        private void ToggleMaximize()
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void MainWindow_StateChanged(object sender, EventArgs e)
+        {
+            if (MaxGlyph != null)
+            {
+                MaxGlyph.Text = WindowState == WindowState.Maximized ? "\uE923" : "\uE922";
+            }
+        }
+
+        // ==================== 导航 ====================
+
+        private void Nav_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady) return;
+            var rb = sender as RadioButton;
+            if (rb == null) return;
+            string tab = rb.Tag as string ?? "dictation";
+            ViewDictation.Visibility = tab == "dictation" ? Visibility.Visible : Visibility.Collapsed;
+            ViewModels.Visibility = tab == "models" ? Visibility.Visible : Visibility.Collapsed;
+            ViewSettings.Visibility = tab == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ShowTab(string tab)
+        {
+            if (tab == "models") NavModels.IsChecked = true;
+            else if (tab == "settings") NavSettings.IsChecked = true;
+            else NavDictation.IsChecked = true;
+        }
+
+        public void ShowModelsTab()
+        {
+            ShowTab("models");
+        }
+
+        // ==================== 设置 <-> 界面 ====================
+
+        private static string TriggerDisplayName(string trigger)
+        {
+            switch (trigger)
+            {
+                case "ralt": return "右 Alt";
+                case "menu": return "菜单键";
+                case "space": return "空格";
+                default: return "右 Ctrl";
+            }
+        }
+
+        private static string TriggerSideLabel(string trigger)
+        {
+            switch (trigger)
+            {
+                case "ralt": return "右 Alt";
+                case "menu": return "菜单键";
+                case "space": return "长按空格";
+                default: return "右 Ctrl";
+            }
+        }
+
+        private void ApplySettingsToUi()
+        {
+            _applying = true;
+            try
+            {
+                _settings.Normalize();
+                SetCheckedByTag(new[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace }, _settings.Trigger);
+                SetCheckedByTag(new RadioButton[] { SetRctrl, SetRalt, SetMenu, SetSpace }, _settings.Trigger);
+
+                int th = NearestOption(_settings.SpaceThresholdMs, new[] { 300, 350, 400, 500 });
+                _settings.SpaceThresholdMs = th;
+                SetCheckedByTag(new [] { QuickT300, QuickT350, QuickT400, QuickT500 }, th.ToString());
+                SetCheckedByTag(new [] { SetT300, SetT350, SetT400, SetT500 }, th.ToString());
+
+                if (_settings.InjectMethod == "keysym") QuickKeysym.IsChecked = true;
+                else if (_settings.InjectMethod == "paste") QuickPaste.IsChecked = true;
+                else { QuickKeysym.IsChecked = false; QuickPaste.IsChecked = false; }
+                SetCheckedByTag(new[] { SetKeysym, SetPaste, SetClipboard }, _settings.InjectMethod);
+
+                QuickTrailingSwitch.IsChecked = _settings.AppendSpace;
+                SetTrailingSwitch.IsChecked = _settings.AppendSpace;
+                QuickHideSwitch.IsChecked = _settings.HideOnStart;
+                SetHideSwitch.IsChecked = _settings.HideOnStart;
+                QuickOverlaySwitch.IsChecked = _settings.ShowOverlay;
+                SetOverlaySwitch.IsChecked = _settings.ShowOverlay;
+                SetCloseTraySwitch.IsChecked = _settings.CloseToTray;
+                SetAutoStartSwitch.IsChecked = _settings.AutoStart;
+                SetAdminSwitch.IsChecked = _settings.RunAsAdmin;
+
+                int threads = NearestOption(_settings.Threads, new[] { 2, 4, 6, 8 });
+                _settings.Threads = threads;
+                SetCheckedByTag(new[] { SetThread2, SetThread4, SetThread6, SetThread8 }, threads.ToString());
+            }
+            finally
+            {
+                _applying = false;
+            }
+            UpdateTriggerUi();
+            UpdateStartupUi();
+            UpdateRuntimeUi();
+        }
+
+        private static int NearestOption(int value, int[] options)
+        {
+            int best = options[0];
+            int diff = Math.Abs(value - best);
+            foreach (int o in options)
+            {
+                int d = Math.Abs(value - o);
+                if (d < diff) { diff = d; best = o; }
+            }
+            return best;
+        }
+
+        private static void SetCheckedByTag(RadioButton[] buttons, string tag)
+        {
+            foreach (var b in buttons)
+            {
+                bool on = string.Equals(b.Tag as string, tag, StringComparison.OrdinalIgnoreCase);
+                if (on) b.IsChecked = true;
+                else if (b.IsChecked == true) b.IsChecked = false;
+            }
+        }
+
+        private void UpdateTriggerUi()
+        {
+            string trig = _settings.Trigger;
+            HeroKeyText.Text = TriggerDisplayName(trig);
+            ThresholdRow.IsEnabled = trig == "space";
+            ThresholdRow.Opacity = trig == "space" ? 1.0 : 0.42;
+            if (!_recordingUi) UpdateIdleHeroText();
+        }
+
+        private void UpdateIdleHeroText()
+        {
+            HeroEyebrow.Text = "按住说话 · GLOBAL TRIGGER";
+            if (_settings.Trigger == "space")
+            {
+                HeroSubText.Text = "长按超过 " + _settings.SpaceThresholdMs + " ms 开始录音，松开结束 · 短按仍是空格 · Esc 取消";
+            }
+            else
+            {
+                HeroSubText.Text = "松开后自动输入到当前窗口 · 按 Esc 取消本次听写";
+            }
+        }
+
+        private void SaveSettings(bool applyTrigger = false)
+        {
+            _settings.Save();
+            if (applyTrigger)
+            {
+                _trigger.TriggerKey = _settings.Trigger;
+                _trigger.SpaceThresholdMs = _settings.SpaceThresholdMs;
+                UpdateTriggerUi();
+            }
+            UpdateRuntimeUi();
+        }
+
+        private void QuickTrigger_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null || rb.Tag == null) return;
+            _settings.Trigger = rb.Tag as string;
+            _applying = true;
+            SetCheckedByTag(new RadioButton[] { SetRctrl, SetRalt, SetMenu, SetSpace }, _settings.Trigger);
+            _applying = false;
+            SaveSettings(true);
+        }
+
+        private void SetTrigger_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null || rb.Tag == null) return;
+            _settings.Trigger = rb.Tag as string;
+            _applying = true;
+            SetCheckedByTag(new[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace }, _settings.Trigger);
+            _applying = false;
+            SaveSettings(true);
+        }
+
+        private void QuickThreshold_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            int ms;
+            if (rb == null || !int.TryParse(rb.Tag as string, out ms)) return;
+            _settings.SpaceThresholdMs = ms;
+            _applying = true;
+            SetCheckedByTag(new[] { SetT300, SetT350, SetT400, SetT500 }, ms.ToString());
+            _applying = false;
+            SaveSettings(true);
+        }
+
+        private void SetThreshold_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            int ms;
+            if (rb == null || !int.TryParse(rb.Tag as string, out ms)) return;
+            _settings.SpaceThresholdMs = ms;
+            _applying = true;
+            SetCheckedByTag(new[] { QuickT300, QuickT350, QuickT400, QuickT500 }, ms.ToString());
+            _applying = false;
+            SaveSettings(true);
+        }
+
+        private void QuickInject_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null) return;
+            _settings.InjectMethod = rb.Tag as string ?? "paste";
+            _applying = true;
+            SetCheckedByTag(new[] { SetKeysym, SetPaste, SetClipboard }, _settings.InjectMethod);
+            _applying = false;
+            SaveSettings();
+        }
+
+        private void SetInject_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null) return;
+            _settings.InjectMethod = rb.Tag as string ?? "paste";
+            _applying = true;
+            if (_settings.InjectMethod == "keysym") QuickKeysym.IsChecked = true;
+            else if (_settings.InjectMethod == "paste") QuickPaste.IsChecked = true;
+            else { QuickKeysym.IsChecked = false; QuickPaste.IsChecked = false; }
+            _applying = false;
+            SaveSettings();
+        }
+
+        private void Toggle_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            _settings.AppendSpace = QuickTrailingSwitch.IsChecked == true;
+            _settings.HideOnStart = QuickHideSwitch.IsChecked == true;
+            _settings.ShowOverlay = QuickOverlaySwitch.IsChecked == true;
+            _applying = true;
+            SetTrailingSwitch.IsChecked = _settings.AppendSpace;
+            SetHideSwitch.IsChecked = _settings.HideOnStart;
+            SetOverlaySwitch.IsChecked = _settings.ShowOverlay;
+            _applying = false;
+            if (!_settings.ShowOverlay && _overlay != null) _overlay.Cancel();
+            SaveSettings();
+        }
+
+        private void SetToggle_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            _settings.AppendSpace = SetTrailingSwitch.IsChecked == true;
+            _settings.HideOnStart = SetHideSwitch.IsChecked == true;
+            _settings.ShowOverlay = SetOverlaySwitch.IsChecked == true;
+            _settings.CloseToTray = SetCloseTraySwitch.IsChecked == true;
+            _applying = true;
+            QuickTrailingSwitch.IsChecked = _settings.AppendSpace;
+            QuickHideSwitch.IsChecked = _settings.HideOnStart;
+            QuickOverlaySwitch.IsChecked = _settings.ShowOverlay;
+            _applying = false;
+            if (!_settings.ShowOverlay && _overlay != null) _overlay.Cancel();
+            SaveSettings();
+        }
+
+        // ---------------- 启动与权限 ----------------
+
+        private void UpdateStartupUi()
+        {
+            bool admin = StartupService.IsAdministrator();
+            string text = admin ? "管理员" : "标准用户";
+            if (RtAdminText != null)
+            {
+                RtAdminText.Text = text;
+                RtAdminText.Foreground = Brush(admin ? "Brush.AccentText" : "Brush.WarningText");
+            }
+            if (ElevationStateText != null)
+            {
+                ElevationStateText.Text = "当前权限：" + text;
+                ElevationStateText.Foreground = Brush(admin ? "Brush.TextDim" : "Brush.WarningText");
+            }
+            if (ElevationHintPanel != null) ElevationHintPanel.Visibility = admin ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void SetStartup_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            bool want = SetAutoStartSwitch.IsChecked == true;
+            bool usedTask;
+            string err;
+            bool ok = StartupService.ApplyAutoStart(want, _settings.RunAsAdmin, out usedTask, out err);
+            if (!ok)
+            {
+                _applying = true;
+                SetAutoStartSwitch.IsChecked = !want;
+                _applying = false;
+                ShowToast(string.IsNullOrEmpty(err) ? "设置开机自动启动失败" : err);
+                return;
+            }
+            _settings.AutoStart = want;
+            _settings.Save();
+            if (!want) ShowToast("已关闭开机自动启动");
+            else if (usedTask) ShowToast("已开启开机自动启动（管理员登录任务，登录时免 UAC）");
+            else if (_settings.RunAsAdmin) ShowToast("已开启开机自动启动（登录时可能弹出 UAC；以管理员身份运行后会切换为免 UAC 任务）");
+            else ShowToast("已开启开机自动启动");
+        }
+
+        private void SetAdmin_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            bool want = SetAdminSwitch.IsChecked == true;
+            _settings.RunAsAdmin = want;
+            _settings.Save();
+
+            // 若已开启开机自启，同步切换启动方式（管理员 → 登录任务；标准用户 → 当前用户启动项）
+            if (_settings.AutoStart)
+            {
+                bool usedTask;
+                string err;
+                if (!StartupService.ApplyAutoStart(true, want, out usedTask, out err))
+                {
+                    ShowToast(string.IsNullOrEmpty(err) ? "同步开机启动方式失败" : err);
+                }
+            }
+            UpdateStartupUi();
+            UpdateRuntimeUi();
+            ShowToast(want ? "已开启管理员模式：下次启动生效，会自动请求管理员权限" : "已关闭管理员模式：下次以标准权限启动");
+        }
+
+        private void BtnRelaunchAdmin_Click(object sender, RoutedEventArgs e)
+        {
+            if (StartupService.IsAdministrator())
+            {
+                ShowToast("当前已经是管理员权限");
+                return;
+            }
+            _settings.RunAsAdmin = true;
+            _settings.Save();
+            var app = Application.Current as App;
+            if (app != null && app.RelaunchElevated(new string[0]))
+            {
+                ExitApplication();
+                return;
+            }
+            _settings.RunAsAdmin = false;
+            _settings.Save();
+            _applying = true;
+            SetAdminSwitch.IsChecked = false;
+            _applying = false;
+            UpdateStartupUi();
+            ShowToast("未获得管理员权限，仍以标准权限运行");
+        }
+
+        private void SetThreads_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            int n;
+            if (rb == null || !int.TryParse(rb.Tag as string, out n)) return;
+            _settings.Threads = n;
+            _engine.UpdateThreads(n);
+            SaveSettings();
+        }
+
+        private void UpdateRuntimeUi()
+        {
+            if (!_uiReady) return;
+            RtThreadsText.Text = _settings.Threads + " 线程 · 16 kHz 单声道";
+            RtMicText.Text = _mic.IsRunning ? _mic.DeviceLabel : "不可用";
+            if (RtAdminText != null)
+            {
+                bool admin = StartupService.IsAdministrator();
+                RtAdminText.Text = admin ? "管理员" : "标准用户";
+                RtAdminText.Foreground = Brush(admin ? "Brush.AccentText" : "Brush.WarningText");
+            }
+
+            bool vadOk = ModelStore.IsVadInstalled(_modelDir);
+            RtVadState.Text = vadOk ? "已就绪" : "未安装";
+            RtVadState.Foreground = Brush(vadOk ? "Brush.AccentText" : "Brush.WarningText");
+
+            var cur = ModelStore.Discover(_modelDir, _settings.SelectedModelId).FirstOrDefault(m => m.IsCurrent && m.IsInstalled);
+            if (cur != null)
+            {
+                RtModelText.Text = cur.DisplayName + " · " + cur.Id;
+            }
+            else
+            {
+                RtModelText.Text = "未选择模型";
+            }
+            if (_engineState != EngineState.Loading) UpdateModelStateLabel();
+        }
+
+        private Brush Brush(string key)
+        {
+            try { return (Brush)FindResource(key); } catch { return Brushes.Silver; }
+        }
+
+        private void UpdateModelStateLabel()
+        {
+            switch (_engineState)
+            {
+                case EngineState.NoModel:
+                    RtModelState.Text = "未配置";
+                    RtModelState.Foreground = Brush("Brush.TextDim");
+                    break;
+                case EngineState.Loading:
+                    RtModelState.Text = "加载中";
+                    RtModelState.Foreground = Brush("Brush.WarningText");
+                    break;
+                case EngineState.Ready:
+                    RtModelState.Text = "已就绪";
+                    RtModelState.Foreground = Brush("Brush.AccentText");
+                    break;
+                case EngineState.Recording:
+                    RtModelState.Text = "录音中";
+                    RtModelState.Foreground = Brush("Brush.Danger");
+                    break;
+                case EngineState.Error:
+                    RtModelState.Text = "异常";
+                    RtModelState.Foreground = Brush("Brush.Danger");
+                    break;
+            }
+        }
+
+        // ==================== 引擎事件（后台线程） ====================
+
+        private void Engine_StateChanged(EngineState state, string message)
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnEngineStateChangedOnUi(state, message)));
+        }
+
+        private void OnEngineStateChangedOnUi(EngineState state, string message)
+        {
+            _engineState = state;
+            TargetText.Text = Win32.DescribeForegroundWindow();
+            UpdateModelStateLabel();
+
+            switch (state)
+            {
+                case EngineState.Loading:
+                    SetStatus("加载中", "#FFFFD866", "#FF2B1D10", "#FFD9A83C");
+                    RtModelState.Text = "加载中";
+                    RtModelState.Foreground = Brush("Brush.WarningText");
+                    _tray.SetStatus("随声听写 — 正在加载模型", "开始 / 停止听写");
+                    break;
+                case EngineState.Ready:
+                    SetStatus("就绪", "#FF9BE06A", "#FF1F2A12", "#FF5FAF3C");
+                    FinishRecordingVisuals();
+                    _tray.SetStatus("随声听写 — 就绪", "开始 / 停止听写");
+                    break;
+                case EngineState.Recording:
+                    SetStatus("正在听…", "#FFFF8470", "#FF30150F", "#FFC43B2E");
+                    BeginRecordingVisuals();
+                    _tray.SetStatus("随声听写 — 正在听写…", "停止听写");
+                    break;
+                case EngineState.Error:
+                    SetStatus("出错", "#FFFF8470", "#FF30150F", "#FFC43B2E");
+                    FinishRecordingVisuals();
+                    if (!string.IsNullOrEmpty(message)) ShowToast("识别引擎：" + message);
+                    _tray.SetStatus("随声听写 — 出错", "开始 / 停止听写");
+                    break;
+                default:
+                    SetStatus("未配置模型", "#FFFFD866", "#FF2B1D10", "#FFD9A83C");
+                    FinishRecordingVisuals();
+                    _tray.SetStatus("随声听写 — 未配置模型", "开始 / 停止听写");
+                    break;
+            }
+        }
+
+        private void SetStatus(string text, string fgHex, string bgHex, string borderHex)
+        {
+            var fg = (Brush)new BrushConverter().ConvertFromString(fgHex);
+            StatusText.Text = text;
+            StatusText.Foreground = fg;
+            StatusPill.Background = (Brush)new BrushConverter().ConvertFromString(bgHex);
+            StatusPill.BorderBrush = (Brush)new BrushConverter().ConvertFromString(borderHex);
+            StatusDot.Fill = fg;
+        }
+
+        private void Engine_PartialReceived(string text)
+        {
+            string partial = text ?? "";
+            _partialText = partial;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_recordingUi)
+                {
+                    HeroSubText.Text = string.IsNullOrWhiteSpace(partial) ? "正在识别…" : partial;
+                }
+                if (_overlay != null) _overlay.SetText(partial);
+            }));
+        }
+
+        private void Engine_LangsChanged(string[] langs)
+        {
+            Dispatcher.BeginInvoke(new Action(() => RebuildLanguageOptions(langs ?? new string[0])));
+        }
+
+        private void RebuildLanguageOptions(string[] langs)
+        {
+            if (!_uiReady) return;
+            _applying = true;
+            try
+            {
+                LangPanel.Children.Clear();
+                AddLangRadio("auto", "自动（跟随模型）");
+                foreach (var code in langs)
+                {
+                    if (string.IsNullOrEmpty(code)) continue;
+                    AddLangRadio(code, code);
+                }
+                bool found = false;
+                foreach (RadioButton rb in LangPanel.Children)
+                {
+                    if (string.Equals(rb.Tag as string, _settings.Language, StringComparison.OrdinalIgnoreCase))
+                    {
+                        rb.IsChecked = true;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found)
+                {
+                    _settings.Language = "auto";
+                    if (LangPanel.Children.Count > 0) ((RadioButton)LangPanel.Children[0]).IsChecked = true;
+                    _engine.SetLanguage("auto");
+                }
+            }
+            finally
+            {
+                _applying = false;
+            }
+        }
+
+        private void AddLangRadio(string code, string label)
+        {
+            var rb = new RadioButton
+            {
+                Style = (Style)FindResource("SegRadio"),
+                GroupName = "SetLang",
+                Content = label,
+                Tag = code,
+                Margin = new Thickness(0, 0, 2, 0),
+            };
+            rb.Checked += Lang_Checked;
+            LangPanel.Children.Add(rb);
+        }
+
+        private void Lang_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null) return;
+            _settings.Language = rb.Tag as string ?? "auto";
+            _engine.SetLanguage(_settings.Language);
+            _settings.Save();
+        }
+
+        private void Injector_Feedback(string message)
+        {
+            if (message == "typed")
+            {
+                string target = _lastTypedTarget;
+                Dispatcher.BeginInvoke(new Action(() => ShowToast("已输入到：" + target)));
+            }
+            else if (message == "copied")
+            {
+                Dispatcher.BeginInvoke(new Action(() => ShowToast("已复制到剪贴板")));
+            }
+            else
+            {
+                Dispatcher.BeginInvoke(new Action(() => ShowToast(message)));
+            }
+        }
+
+        // ==================== 触发事件（管理线程） ====================
+
+        private void Trigger_Signaled(TriggerSignal signal)
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnTriggerSignalOnUi(signal)));
+        }
+
+        private void Trigger_Failed(string message)
+        {
+            Dispatcher.BeginInvoke(new Action(() => ShowToast(message)));
+        }
+
+        private void OnTriggerSignalOnUi(TriggerSignal signal)
+        {
+            switch (signal)
+            {
+                case TriggerSignal.Start:
+                    StartDictation(false);
+                    break;
+                case TriggerSignal.Stop:
+                    StopDictation(false);
+                    break;
+                case TriggerSignal.Cancel:
+                    StopDictation(true);
+                    break;
+                case TriggerSignal.ShortSpace:
+                    _injector.EnqueueSpace();
+                    break;
+            }
+        }
+
+        private void ToggleDictationFromTray()
+        {
+            if (_engineState == EngineState.Recording) StopDictation(false);
+            else StartDictation(false);
+        }
+
+        private void StartDictation(bool test)
+        {
+            if (_engineState == EngineState.Loading)
+            {
+                ShowToast("模型还在加载中，请稍候…");
+                return;
+            }
+            if (_engineState != EngineState.Ready)
+            {
+                ShowToast("请先安装并选择可用的模型与 Silero VAD");
+                ShowModelsTab();
+                return;
+            }
+            _sessionIsTest = test;
+            _partialText = "";
+            _recordingUi = true;
+
+            if (!test)
+            {
+                bool startedInSelf = Win32.IsForegroundSelf();
+                bool hidNow = false;
+                if (_settings.HideOnStart && IsVisible)
+                {
+                    // 收进托盘，避免遮挡目标窗口；听写结束后不再自动弹回（从托盘图标或「显示主窗口」恢复）
+                    Hide();
+                    hidNow = true;
+                }
+                _sessionPreviewOnly = startedInSelf && !hidNow;
+            }
+            else
+            {
+                _sessionPreviewOnly = true;
+            }
+
+            TargetText.Text = Win32.DescribeForegroundWindow();
+            if (!test && _settings.ShowOverlay)
+            {
+                try { EnsureOverlay().Begin(); } catch { }
+            }
+            _engine.BeginSession();
+        }
+
+        private OverlayWindow EnsureOverlay()
+        {
+            if (_overlay == null)
+            {
+                // 独立顶层窗口，不设 Owner：主窗口隐藏或最小化时它仍要悬浮在目标窗口上方
+                _overlay = new OverlayWindow { LevelProvider = () => _micLevel };
+            }
+            return _overlay;
+        }
+
+        private void StopDictation(bool cancel)
+        {
+            if (_overlay != null)
+            {
+                _overlay.Release();
+                if (cancel) _overlay.Cancel();
+            }
+            // 无条件入队：按下与松开可能在 Recording 状态同步回界面前连续到达（极快的点按），
+            // 此时 _engineState 还不是 Recording，但引擎队列里已有 BeginSession，必须补一个结束命令让它收尾，
+            // 否则界面会卡在“正在听…”。没有活动会话时 EndSession 在引擎线程里直接返回。
+            _engine.EndSession(cancel);
+        }
+
+        // ==================== 麦克风 ====================
+
+        private void Mic_FrameReady(float[] frame)
+        {
+            // 回调线程：计算电平给界面用；只在录音状态送入引擎
+            float sum = 0;
+            for (int i = 0; i < frame.Length; i++) sum += frame[i] * frame[i];
+            _micLevel = (float)Math.Sqrt(sum / Math.Max(1, frame.Length));
+            if (_engine.State == EngineState.Recording)
+            {
+                _engine.PushAudio(frame);
+            }
+        }
+    }
+}
