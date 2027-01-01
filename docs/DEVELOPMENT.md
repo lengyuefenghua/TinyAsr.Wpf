@@ -81,7 +81,7 @@ TinyAsr.Wpf/
 │  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
 │  ├─ app.manifest                DPI 感知（PerMonitorV2）等
 │  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64；ApplicationIcon 指向 Assets\app.ico）
-├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / hud / mic）
+├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / overlay / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
 │  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
@@ -170,10 +170,15 @@ TinyAsr.Wpf/
 - 无边框透明置顶窗口：`AllowsTransparency=True`、`WindowStyle=None`、`ShowInTaskbar=False`、`Focusable=False`、`IsHitTestVisible=False`。
 - `SourceInitialized` 时设置 `WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，保证鼠标穿透、不抢焦点、不进 Alt+Tab，`Ctrl+V` 始终落在原目标窗口。
 - **固定 740×300 透明画布**（`SizeToContent=Manual`）：麦克风方块固定在底部居中，气泡通过负边距叠在方块上方并随行数向上撑高，多次更新不会改变窗口大小或重新定位。
-- 定位：`Reposition()` 根据 `GetForegroundWindow()` 找到目标窗口所在屏幕（`Screen.FromHandle`），用 `SetWindowPos(HWND_TOPMOST, ...)` 把麦克风底边放到工作区底边上方 90 DIP（DPI 按 PerMonitorV2 换算）。
+- 定位：`Reposition()` 根据 `GetForegroundWindow()` 找到目标窗口所在屏幕（`Screen.FromHandle`），用 `SetWindowPos(HWND_TOPMOST, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)` 把麦克风底边放到工作区底边上方 90 DIP（DPI 按 PerMonitorV2 换算）。
+- 置顶保持与前台跟随：33 ms 计时器每 tick 调用 `TrackForeground(now)`：前台窗口变化时立即 `Reposition()` 到新前台窗口所在屏幕（自带重新 `HWND_TOPMOST` 且不激活），其余时间每约 400 ms 用 `AssertTopmost()` 执行 `SetWindowPos(HWND_TOPMOST, 0,0,0,0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)` 重新压到置顶带最上层，防止被其它置顶窗口在两次切换之间盖住；`DpiChanged` 时在布局刷新后重新定位。`SetWindowPos` 全程带 `SWP_NOACTIVATE`，不调用 `Activate()`，不改变 `WS_EX_*` 样式，保证仍不抢焦点、鼠标穿透、不进 Alt+Tab，`Ctrl+V` 始终落在原目标窗口（独占全屏与 UAC 安全桌面仍是系统限制）。
 - 动画：33 ms `DispatcherTimer` 仅在显示时运行。`LevelProvider` 提供实时 RMS；说话检测使用自适应底噪门限（`max(0.002, noiseFloor*2)`），收到实时文字时还会强制点亮 550 ms；左右各三道方头弧线按相位依次律动，缩放与透明度随能量变化。
-- 方块视觉：16×16 像素平铺画刷，录音中为红石红、松开/定稿为石头灰，麦克风图标颜色随之切换。
-- 文本生命周期：`SetText` 显示实时文字（空文本收起气泡）；`Commit` 切到定稿文字并停留 1100 ms 后淡出；`Complete` 在没有定稿时 260 ms 后淡出；`Cancel` 立即淡出。淡出 230 ms，全程不显示“识别中 / 已取消”等文案。
+- 方块视觉：16×16 像素平铺画刷，录音中为红石红、松开/会话结束为石头灰，麦克风图标颜色随之切换；录音中途的定稿不会提前变灰。
+- 文本生命周期（`Commit` 与 `Complete` 职责分离）：
+  - `SetText` 显示实时文本：非空时清掉 `_hasFinal` 并替换气泡（长按分句后的下一句可继续显示）；空文本时若当前是已定稿句子则保留气泡，否则收起；会话结束流程开始后不再接受实时文本。
+  - `Commit` 只表示“收到一句定稿”：显示定稿气泡并置 `_hasFinal = true`；**不**变灰、**不**置 `_released`、**不**设淡出时间——引擎在长按/连续录音中停顿约 0.5 秒也会定稿一句，此时仍处于 `Recording`，悬浮条必须保持可见且方块保持红石红，直到用户松开或会话结束。
+  - `Complete` 在会话真正结束（引擎回到就绪/出错）时调用：置 `_completed/_released` 并变石头灰；已收到定稿则设 `_autoFadeAt = now + 1100 ms` 后淡出，没有定稿则 260 ms 后淡出；若 `Complete` 先到且无定稿处于 grace 期间又收到最终 `Commit`，`Commit` 会把淡出时间改为 `now + 1100 ms`。
+  - `Release` 仅松开时变灰并停声纹；`Cancel` 立即淡出；淡出 230 ms。全程不显示“识别中 / 已取消”等文案。
 
 ### 5.6 界面样式（Themes/Styles.xaml）
 
@@ -316,6 +321,9 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 # 4.5) 首次使用引导的纯逻辑与配置兼容（不弹窗口、不读写磁盘）
 & $exe onboarding
 
+# 4.6) 悬浮条生命周期回归（中途定稿不淡出、后续实时文本可显示、Complete 后按定稿/无定稿停留淡出）
+& $exe overlay
+
 # 5) 悬浮识别条视觉（合成电平 / 示例文字驱动真实 OverlayWindow，显示 N 秒）
 & $exe hud listen 5    # 只有红石像素方块麦克风
 & $exe hud speak 6     # 声纹动画 + 实时文字气泡
@@ -350,13 +358,13 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 - **不新增第三方包**：保持纯 BCL + P/Invoke；如确需引入，必须先讨论许可（需与 GPL-3.0-or-later 兼容）并在 `THIRD-PARTY-NOTICES.md` 登记。
 - **不改产品名**：对外名称固定为「随声听写」，`TinyAsr.Wpf` 只用于工程/仓库命名。
 - **像素风资源全部自绘**：不引入外部贴图、Logo、字体文件或复制第三方游戏素材。
-- **涉及 HUD 的改动**需回归：按住红石红、松开石头灰、声纹左右对称、文字向上撑高、窗口固定不跳、不抢焦点。
+- **涉及 HUD 的改动**需回归：按住红石红、松开石头灰、声纹左右对称、文字向上撑高、窗口固定不跳、不抢焦点；录音中途停顿定稿后悬浮条不能提前淡出，`EngineSmoke overlay` 需通过。
 - **涉及识别链路的改动**需回归：停顿后续说、长句流式分句、纯静音/长尾静音不产生凭空文字。
 
 ## 10. 发布前检查清单
 
 - [ ] `dotnet build` Debug 与 Release 均 0 警告 0 错误
-- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit` 与 `EngineSmoke onboarding` 通过
+- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit`、`EngineSmoke onboarding` 与 `EngineSmoke overlay` 通过
 - [ ] 仓库内没有本机个人路径、模型文件、构建产物（`bin/`、`obj/` 已被 `.gitignore` 忽略）
 - [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`CHANGELOG.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
 - [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致

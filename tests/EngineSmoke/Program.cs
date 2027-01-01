@@ -24,7 +24,102 @@ namespace EngineSmoke
             if (mode == "hud") return TestHud(args.Length > 1 ? args[1] : "speak", args.Length > 2 ? int.Parse(args[2]) : 8);
             if (mode == "commit") return TestCommit();
             if (mode == "onboarding") return TestOnboarding();
+            if (mode == "overlay") return TestOverlayLifecycle();
             return TestEngine(args.Length > 1 ? args[1] : "scripts\\tts-test.wav");
+        }
+
+        // 悬浮条生命周期回归（不依赖真实键鼠 / 真实窗口激活）：
+        // 录音中途的定稿不能提前淡出；后续实时文本仍能显示；Complete 之后才停留并淡出。
+        private static int TestOverlayLifecycle()
+        {
+            try
+            {
+                var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                if (app.Resources.MergedDictionaries.Count == 0)
+                {
+                    app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/TinyAsr.Wpf;component/Themes/Styles.xaml", UriKind.Absolute)
+                    });
+                }
+                var overlay = new TinyAsr.Wpf.OverlayWindow();
+                var t = typeof(TinyAsr.Wpf.OverlayWindow);
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var sflags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+                Func<string, object> field = name => t.GetField(name, flags).GetValue(overlay);
+                Func<bool> active = () => (bool)field("_active");
+                Func<bool> hasFinal = () => (bool)field("_hasFinal");
+                var bubbleText = (System.Windows.Controls.TextBlock)t.GetField("BubbleText", flags).GetValue(overlay);
+                var bubbleHost = (System.Windows.Controls.StackPanel)t.GetField("BubbleHost", flags).GetValue(overlay);
+                var micBadge = (System.Windows.Controls.Border)t.GetField("MicBadge", flags).GetValue(overlay);
+                var recFill = (System.Windows.Media.Brush)t.GetField("MicRecordingFill", sflags).GetValue(null);
+                var idleFill = (System.Windows.Media.Brush)t.GetField("MicIdleFill", sflags).GetValue(null);
+                overlay.LevelProvider = () => 0.0005;
+
+                // 1) 中途定稿：超过原来的 1.1s 停留 + 0.23s 淡出时间，悬浮条仍可见、保持红石红、气泡为定稿文字
+                overlay.Begin();
+                WaitUi(150);
+                overlay.Commit("第一句。");
+                WaitUi(1500);
+                bool midStays = overlay.IsVisible && active() && hasFinal()
+                    && bubbleHost.Visibility == System.Windows.Visibility.Visible && bubbleText.Text == "第一句。"
+                    && ReferenceEquals(micBadge.Background, recFill);
+
+                // 2) 下一句实时文本：清掉定稿状态并更新气泡
+                overlay.SetText("第二句正在说");
+                WaitUi(120);
+                bool nextPartial = overlay.IsVisible && active() && !hasFinal() && bubbleText.Text == "第二句正在说"
+                    && bubbleHost.Visibility == System.Windows.Visibility.Visible;
+
+                // 3) 无定稿的 Complete：约 260ms grace + 230ms 淡出后隐藏
+                overlay.Complete();
+                WaitUi(900);
+                bool noFinalHides = !overlay.IsVisible && !active();
+                Console.WriteLine("[overlay] midCommitStays=" + midStays + " nextPartial=" + nextPartial + " noFinalHides=" + noFinalHides);
+
+                // 4) 正常结束：Commit 后 Complete -> 约 1.1s 停留 + 0.23s 淡出，方块变石头灰
+                overlay.Begin();
+                WaitUi(150);
+                overlay.Commit("最终句。");
+                overlay.Complete();
+                WaitUi(700);
+                bool finalHolds = overlay.IsVisible && active() && ReferenceEquals(micBadge.Background, idleFill)
+                    && bubbleText.Text == "最终句。";
+                WaitUi(950);
+                bool finalHides = !overlay.IsVisible && !active();
+                Console.WriteLine("[overlay] finalHolds=" + finalHolds + " finalHides=" + finalHides);
+
+                // 5) Complete 先到（无定稿 grace 内）、最终定稿随后到 -> 改为停留约 1.1s 再淡出
+                overlay.Begin();
+                WaitUi(150);
+                overlay.Complete();
+                WaitUi(120);
+                overlay.Commit("迟到的定稿。");
+                WaitUi(650);
+                bool lateCommitHolds = overlay.IsVisible && active() && bubbleText.Text == "迟到的定稿。";
+                WaitUi(850);
+                bool lateCommitHides = !overlay.IsVisible && !active();
+                Console.WriteLine("[overlay] lateCommitHolds=" + lateCommitHolds + " lateCommitHides=" + lateCommitHides);
+
+                bool ok = midStays && nextPartial && noFinalHides && finalHolds && finalHides && lateCommitHolds && lateCommitHides;
+                Console.WriteLine("[overlay] " + (ok ? "PASS" : "FAIL"));
+                overlay.Close();
+                return ok ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[overlay] FAILED: " + ex);
+                return 2;
+            }
+        }
+
+        private static void WaitUi(int ms)
+        {
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (s, e) => { timer.Stop(); frame.Continue = false; };
+            timer.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
         }
 
         // 首次使用引导的纯逻辑与配置兼容回归（不涉及界面、不读写磁盘）

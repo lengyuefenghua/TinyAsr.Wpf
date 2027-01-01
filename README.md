@@ -141,6 +141,7 @@ dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe engine scripts\tts-test.wav
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe commit
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe onboarding
+& tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe overlay
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe trigger
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe hud speak 6
 ```

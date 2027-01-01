@@ -19,15 +19,18 @@ namespace TinyAsr.Wpf
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_NOOWNERZORDER = 0x0200;
+        private const uint SWP_NOSENDCHANGING = 0x0400;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
         private const double FadeInMs = 120;
         private const double FadeOutMs = 230;
         private const double FinalHoldMs = 1100;
         private const double NoFinalGraceMs = 260; // 没收到定稿时稍等片刻，避免和 Commit 的调度擦肩而过
+        private const double TopmostReassertMs = 400; // 显示期间低频重新置顶，防止被别的置顶窗口盖住
         private const double SpeechThresholdMin = 0.002; // 极安静设备的门限（RMS）
         private const double SpeechBoostMs = 550;        // 收到实时文字后强制点亮声纹的时间
 
@@ -45,17 +48,20 @@ namespace TinyAsr.Wpf
 
         private bool _active;          // 一次听写流程进行中（显示或淡出中）
         private bool _released;        // 触发键已松开：声纹动画停止
-        private bool _hasFinal;        // 已收到定稿
+        private bool _completed;       // 本次会话已结束（Complete 已调用）：此时才允许启动淡出计时
+        private bool _hasFinal;        // 已收到定稿（长按中途也可能收到，仅代表当前气泡显示的是定稿）
         private double _shownAt;
         private double _fadeStart = -1;
         private double _autoFadeAt = -1;
         private double _lastTickAt;
+        private double _lastTopmostAssertAt = -1;
         private double _phase;
         private double _smoothedLevel;
         private double _noiseFloor = 0.003;
         private double _speakBoostUntil = -1;
         private string _lastText = "";
         private IntPtr _hwnd;
+        private IntPtr _lastForeground;
 
         /// <summary>当前麦克风电平（RMS，0~1）；由主窗口提供。</summary>
         public Func<double> LevelProvider { get; set; }
@@ -72,6 +78,11 @@ namespace TinyAsr.Wpf
             _timer.Tick += (s, e) => OnTick();
             SourceInitialized += OnSourceInitialized;
             IsVisibleChanged += (s, e) => { if (IsVisible) Reposition(); };
+            // 跨屏后 WPF 更新 DPI：等布局刷新后再按新 DPI 重新定位
+            DpiChanged += (s, e) =>
+            {
+                if (IsVisible) Dispatcher.BeginInvoke(new Action(Reposition), DispatcherPriority.Loaded);
+            };
         }
 
         private void OnSourceInitialized(object sender, EventArgs e)
@@ -89,6 +100,7 @@ namespace TinyAsr.Wpf
         {
             _active = true;
             _released = false;
+            _completed = false;
             _hasFinal = false;
             _fadeStart = -1;
             _autoFadeAt = -1;
@@ -111,18 +123,21 @@ namespace TinyAsr.Wpf
             if (!IsVisible) Show();
             UpdateLayout();
             Reposition();
+            _lastForeground = Win32.GetForegroundWindow();
+            _lastTopmostAssertAt = _shownAt;
             Opacity = 1;
             if (!_timer.IsEnabled) _timer.Start();
         }
 
-        /// <summary>实时识别文本（partial）；空字符串时收起文字气泡。</summary>
+        /// <summary>实时识别文本（partial）；空字符串时收起文字气泡（已定稿的句子保留到下一句或会话结束）。</summary>
         public void SetText(string text)
         {
-            if (!_active || _hasFinal) return;
+            if (!_active) return;
             text = (text ?? "").Trim();
             if (text.Length == 0)
             {
                 _speakBoostUntil = -1;
+                if (_hasFinal) return;
                 if (BubbleHost.Visibility != Visibility.Collapsed)
                 {
                     BubbleHost.Visibility = Visibility.Collapsed;
@@ -130,23 +145,25 @@ namespace TinyAsr.Wpf
                 }
                 return;
             }
+            if (_completed || _fadeStart >= 0) return; // 会话结束流程开始后不再接受实时文本
+            _hasFinal = false;
             // 引擎能出实时文字就说明检测到了说话：同时点亮声纹，避免小音量时完全没动画
             _speakBoostUntil = _clock.Elapsed.TotalMilliseconds + SpeechBoostMs;
-            if (text == _lastText) return;
+            if (text == _lastText && BubbleHost.Visibility == Visibility.Visible) return;
             _lastText = text;
             BubbleText.Text = text;
             if (BubbleHost.Visibility != Visibility.Visible) BubbleHost.Visibility = Visibility.Visible;
         }
 
-        /// <summary>收到定稿：气泡换成最终文字，停留约 1 秒后淡出。</summary>
+        /// <summary>
+        /// 收到一句定稿（长按中途分句也会触发）：只更新气泡为定稿文字；
+        /// 方块保持录音色，不启动淡出。会话结束由 Complete() 负责。
+        /// </summary>
         public void Commit(string text)
         {
-            if (!_active) return;
-            _released = true;
+            if (!_active || _fadeStart >= 0) return;
             _hasFinal = true;
-            _fadeStart = -1;
             _speakBoostUntil = -1;
-            SetRecordingLook(false);
             if (RootPanel.Opacity < 1) RootPanel.Opacity = 1;
             text = (text ?? "").Trim();
             if (text.Length > 0)
@@ -155,25 +172,36 @@ namespace TinyAsr.Wpf
                 BubbleText.Text = text;
                 BubbleHost.Visibility = Visibility.Visible;
             }
-            _autoFadeAt = _clock.Elapsed.TotalMilliseconds + FinalHoldMs;
+            if (_completed)
+            {
+                // Complete 先到（无定稿 grace 期间才收到最终定稿）：改为停留后淡出
+                _autoFadeAt = _clock.Elapsed.TotalMilliseconds + FinalHoldMs;
+            }
         }
 
         /// <summary>触发键松开：方块回到石头灰、声纹停止，保留画面等待定稿。</summary>
         public void Release()
         {
+            if (!_active) return;
             _released = true;
             SetRecordingLook(false);
         }
 
-        /// <summary>一次听写结束（引擎回到就绪 / 出错）：有定稿则等它停留完，否则直接进入淡出。</summary>
+        /// <summary>一次听写结束（引擎回到就绪 / 出错）：有定稿则停留约 1 秒后淡出，否则直接进入淡出。</summary>
         public void Complete()
         {
             if (!_active) return;
+            _completed = true;
             _released = true;
             SetRecordingLook(false);
-            if (!_hasFinal && _autoFadeAt < 0)
+            double now = _clock.Elapsed.TotalMilliseconds;
+            if (_hasFinal)
             {
-                _autoFadeAt = _clock.Elapsed.TotalMilliseconds + NoFinalGraceMs;
+                if (_autoFadeAt < 0) _autoFadeAt = now + FinalHoldMs;
+            }
+            else if (_autoFadeAt < 0)
+            {
+                _autoFadeAt = now + NoFinalGraceMs;
             }
         }
 
@@ -181,6 +209,7 @@ namespace TinyAsr.Wpf
         public void Cancel()
         {
             if (!_active) return;
+            _completed = true;
             _released = true;
             SetRecordingLook(false);
             StartFadeOut();
@@ -269,6 +298,7 @@ namespace TinyAsr.Wpf
             double now = _clock.Elapsed.TotalMilliseconds;
             double dt = Math.Max(0.0, Math.Min(0.1, (now - _lastTickAt) / 1000.0));
             _lastTickAt = now;
+            TrackForeground(now);
 
             if (_fadeStart >= 0)
             {
@@ -365,9 +395,12 @@ namespace TinyAsr.Wpf
             _timer.Stop();
             _active = false;
             _released = false;
+            _completed = false;
             _hasFinal = false;
             _fadeStart = -1;
             _autoFadeAt = -1;
+            _lastForeground = IntPtr.Zero;
+            _lastTopmostAssertAt = -1;
             _smoothedLevel = 0;
             _speakBoostUntil = -1;
             RootPanel.Opacity = 0;
@@ -377,7 +410,50 @@ namespace TinyAsr.Wpf
             Hide();
         }
 
-        // ---------------- 定位：目标窗口所在屏幕底部居中 ----------------
+        // ---------------- 定位与置顶 ----------------
+
+        /// <summary>
+        /// 悬浮条显示期间跟随前台窗口：
+        /// 前台窗口变化时重新定位到它所在的屏幕并重新置顶；其余时间低频重新 assert 顶置，
+        /// 避免别的置顶窗口在两次切换之间冒出来盖住。全程不激活窗口、不抢焦点。
+        /// </summary>
+        private void TrackForeground(double now)
+        {
+            IntPtr fg = Win32.GetForegroundWindow();
+            if (fg != _lastForeground)
+            {
+                _lastForeground = fg;
+                if (fg != IntPtr.Zero)
+                {
+                    Reposition(); // 自带 SetWindowPos(HWND_TOPMOST) 与 SWP_NOACTIVATE
+                }
+                else
+                {
+                    AssertTopmost();
+                }
+                _lastTopmostAssertAt = now;
+                return;
+            }
+            if (_lastTopmostAssertAt < 0 || now - _lastTopmostAssertAt >= TopmostReassertMs)
+            {
+                AssertTopmost();
+                _lastTopmostAssertAt = now;
+            }
+        }
+
+        private void AssertTopmost()
+        {
+            if (_hwnd == IntPtr.Zero || !IsVisible) return;
+            try
+            {
+                Win32.SetWindowPos(_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+            }
+            catch
+            {
+                // 置顶失败不影响听写本身
+            }
+        }
 
         private void Reposition()
         {
@@ -411,7 +487,8 @@ namespace TinyAsr.Wpf
                 if (x < wa.Left) x = wa.Left;
                 if (y < wa.Top) y = wa.Top;
 
-                Win32.SetWindowPos(_hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                Win32.SetWindowPos(_hwnd, HWND_TOPMOST, x, y, 0, 0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
             }
             catch
             {
