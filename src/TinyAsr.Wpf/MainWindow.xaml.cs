@@ -35,6 +35,7 @@ namespace TinyAsr.Wpf
         private bool _checkingUpdate;
         private bool _adminPromptShownThisRun;
         private bool _adminNeededReminder;
+        private bool _trayMinimizeHintShown;
 
         private readonly DispatcherTimer _toastTimer;
         private readonly DispatcherTimer _pollTimer;
@@ -205,7 +206,12 @@ namespace TinyAsr.Wpf
                 e.Cancel = true;
                 if (_setupDownloading) CancelSetupDownload();
                 Hide();
-                _tray.ShowBalloon("随声听写", "已最小化到托盘，右键托盘图标可退出。");
+                // 每次运行只在首次关闭到托盘时弹气泡提示，之后静默收起
+                if (!_trayMinimizeHintShown)
+                {
+                    _trayMinimizeHintShown = true;
+                    _tray.ShowBalloon("随声听写", "已最小化到托盘，右键托盘图标可退出。");
+                }
             }
             else
             {

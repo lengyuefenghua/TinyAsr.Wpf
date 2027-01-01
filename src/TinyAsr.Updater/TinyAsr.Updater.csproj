@@ -13,7 +13,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>..\TinyAsr.Wpf\Assets\app.ico</ApplicationIcon>
     <Deterministic>true</Deterministic>
-    <Version>0.6.4</Version>
+    <Version>0.6.5</Version>
     <Product>随声听写</Product>
     <AssemblyTitle>随声听写更新器</AssemblyTitle>
     <Company>随声听写</Company>
