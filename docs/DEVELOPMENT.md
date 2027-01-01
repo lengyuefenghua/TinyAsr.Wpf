@@ -41,6 +41,9 @@ Start-Process src\TinyAsr.Wpf\bin\x64\Debug\net472\TinyAsr.Wpf.exe
 
 ```text
 TinyAsr.Wpf/
+├─ .github/
+│  ├─ workflows/build-release.yml  GitHub Actions：构建、自测、打标签自动发布 Release
+│  └─ release-notes.md            Release 说明模板
 ├─ LICENSE                         GPL-3.0 全文
 ├─ THIRD-PARTY-NOTICES.md         版权、第三方组件与商标声明
 ├─ README.md                      项目首页
@@ -77,6 +80,7 @@ TinyAsr.Wpf/
 ├─ tests/EngineSmoke/             控制台自测（engine / inject / download / commit / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
+│  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
 │  └─ tts-test.wav                引擎离线测试语音
 └─ design/                        当前版本的真实界面截图
 ```
@@ -302,6 +306,46 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 - [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致
 - [ ] 版本号（`TinyAsr.Wpf.csproj` 的 `Version`）与 Release 标签一致
 
-## 11. 许可
+## 11. 持续集成与发布（GitHub Actions）
+
+工作流 [`.github/workflows/build-release.yml`](../.github/workflows/build-release.yml) 在 GitHub 托管运行器（`windows-latest`）上自动完成构建、自测与发布，无需本机环境：
+
+**触发条件**
+- `push` 到 `main`、提交 PR、手动 `workflow_dispatch`：执行构建任务。
+- `push` 标签 `v*`：构建任务通过后追加发布任务。
+
+**构建任务（build）**
+1. `actions/checkout` + `actions/setup-dotnet`（.NET SDK 10.0.x）。运行器已自带 .NET Framework 4.7.2 Targeting Pack；若缺失则用 Chocolatey 安装 `netfx-4.7.2-devpack`。
+2. 校验 `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致，防止随包原生库被替换。
+3. 依次构建主工程 Debug、Release（`-p:Platform=x64`）与 `tests/EngineSmoke` Release。
+4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归，不需要模型与麦克风）。
+5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-v<Version>-win-x64.zip` 与同名 `.sha256`，并上传为构建产物 `TinyAsr.Wpf-win-x64`。
+
+**发布任务（release，仅 `v*` 标签）**
+1. 校验标签名与 `TinyAsr.Wpf.csproj` 的 `<Version>` 完全一致（`<Version>` 为 `0.1.0` 对应标签 `v0.1.0`），不一致则失败。
+2. 下载构建产物，用预装的 `gh` CLI 创建 GitHub Release（标题「随声听写 vX.Y.Z」，正文来自 `.github/release-notes.md`），附件为 zip 与 `.sha256`。
+3. 工作流使用内置 `GITHUB_TOKEN`（`permissions: contents: write`），不需要额外 Secrets。
+
+**发布新版本流程**
+
+```powershell
+# 1) 更新 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 <Version> 并提交、推送 main
+# 2) 打标签并推送，触发自动发布
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+> 标签与 `Version` 不一致时构建任务的 zip 名称仍是工程版本，发布任务会直接报错而不会发出附件名与标签不符的 Release。
+
+**发布包内容（`scripts/package-release.ps1`）**
+
+`TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`docs/USAGE.md`，全部放在 `TinyAsr.Wpf-v<Version>-win-x64/` 目录下。脚本只读取已有的 Release 构建输出，不会重新编译；本地复现：
+
+```powershell
+dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Release -p:Platform=x64
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1
+```
+
+## 12. 许可
 
 本项目以 GPL-3.0-or-later 发布；第三方组件与商标声明见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。

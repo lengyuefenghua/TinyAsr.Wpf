@@ -139,10 +139,25 @@ dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
 
 自测详细说明与注意事项见 [DEVELOPMENT.md](docs/DEVELOPMENT.md#7-自测enginesmoke)。
 
+### 自动构建与发布（GitHub Actions）
+
+仓库内置工作流 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)：推送到 `main` 或提交 PR 时，GitHub Actions 自动在 `windows-latest` 上构建 Debug / Release、运行离线自测并把免安装 zip 上传为构建产物；推送 `v*` 标签时，校验标签与工程 `Version` 一致后自动创建 GitHub Release 并附上 zip 与 `.sha256`。
+
+```powershell
+# 发布新版本：先改 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 Version，提交后打标签推送
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+本地想先打包可以用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1`（先完成 Release 构建），产物在 `publish/`。
+
 ## 项目结构
 
 ```text
 TinyAsr.Wpf/
+├─ .github/
+│  ├─ workflows/build-release.yml  GitHub Actions：构建、自测、打标签自动发布 Release
+│  └─ release-notes.md           Release 说明模板
 ├─ LICENSE                       GPL-3.0 全文
 ├─ THIRD-PARTY-NOTICES.md        版权与第三方组件声明
 ├─ README.md
@@ -162,7 +177,7 @@ TinyAsr.Wpf/
 │  ├─ Native/                    TinyAsrNative / Win32 P/Invoke
 │  └─ Themes/Styles.xaml         像素方块风样式与控件模板
 ├─ tests/EngineSmoke/            控制台自测（engine / inject / download / commit / hud / mic）
-├─ scripts/                      窗口截图脚本、TTS 测试音频
+├─ scripts/                      窗口截图、发布打包脚本（package-release.ps1）、TTS 测试音频
 └─ design/                       当前版本真实界面截图
 ```
 

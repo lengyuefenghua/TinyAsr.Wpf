@@ -1,0 +1,112 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build & package (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Ensure .NET Framework 4.7.2 Developer Pack
+        shell: pwsh
+        run: |
+          $ref = 'C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2\mscorlib.dll'
+          if (Test-Path $ref) {
+            Write-Host '4.7.2 targeting pack already installed on runner'
+          } else {
+            choco install netfx-4.7.2-devpack -y --no-progress
+          }
+
+      - name: Verify tinyasr.dll SHA-256
+        shell: pwsh
+        run: |
+          $line = (Get-Content native\tinyasr.sha256 -Raw).Trim()
+          $expected = ($line -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash native\tinyasr.dll -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "tinyasr.dll SHA-256 mismatch: expected $expected, got $actual" }
+          Write-Host "tinyasr.dll SHA-256 OK: $actual"
+
+      - name: Build Debug
+        shell: pwsh
+        run: dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Debug -p:Platform=x64 --nologo
+
+      - name: Build Release
+        shell: pwsh
+        run: dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Release -p:Platform=x64 --nologo
+
+      - name: Build self-test
+        shell: pwsh
+        run: dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Release -p:Platform=x64 --nologo
+
+      - name: Run offline self-test (commit / records)
+        shell: pwsh
+        run: |
+          & tests\EngineSmoke\bin\x64\Release\net472\EngineSmoke.exe commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package release zip
+        shell: pwsh
+        run: .\scripts\package-release.ps1 -Configuration Release -OutDir publish
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TinyAsr.Wpf-win-x64
+          path: |
+            publish/*.zip
+            publish/*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check tag matches project Version
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -Raw -Encoding UTF8
+          $version = @($proj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
+          $expected = "v$version"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            throw "Tag $env:GITHUB_REF_NAME does not match <Version>$version</Version> in TinyAsr.Wpf.csproj (expected $expected)"
+          }
+          Write-Host "Tag matches project version: $expected"
+
+      - name: Download package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: TinyAsr.Wpf-win-x64
+          path: publish
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = @(Get-ChildItem publish -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($files.Count -eq 0) { throw 'No release assets found in publish/' }
+          $files | ForEach-Object { Write-Host "asset: $_" }
+          & gh release create $tag @files --title "随声听写 $tag" --notes-file .github\release-notes.md --verify-tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
