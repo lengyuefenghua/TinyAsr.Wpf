@@ -48,7 +48,7 @@
 | --- | --- | --- |
 | ![听写台](design/app-dictation.png) | ![声库](design/app-models.png) | ![设置](design/app-settings.png) |
 
-设置页中段（输入方式、开关与识别引擎）见 [`design/app-settings-more.png`](design/app-settings-more.png)。
+设置页下半部分（文本输入、开关、托盘与快捷键、麦克风、识别引擎与关于）见 [`design/app-settings-more.png`](design/app-settings-more.png)：设置项按左右等宽两列排布，两列高度基本对齐。
 
 **悬浮识别条 HUD**（真实运行画面，`EngineSmoke hud` 驱动真实 `OverlayWindow`）：
 
