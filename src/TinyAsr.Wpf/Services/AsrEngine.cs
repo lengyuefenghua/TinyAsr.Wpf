@@ -33,6 +33,18 @@ namespace TinyAsr.Wpf.Services
             public bool HasTime;
         }
 
+        // 音尾幻觉过滤：引擎的流式模型在说完后的静音里偶尔会再吐出一个词（如“好了，下一个吧”后多出“好”/“下一个”），
+        // 这类词的开始时间落在最后说话时刻之后的静音区间。这里只统计“最后说话时刻”用于过滤这类词，
+        // 音频仍然原样全部送入引擎、松开后照常 finish（不截断静音、不跳过 finish，避免破坏长句分句）。
+        private const double VoiceFloorRms = 0.0018;
+        private const double PostSpeechWordMarginSec = 0.35; // 窗口余量：允许词起点略晚于最后检测到的说话帧
+
+        // 语气词过滤：去掉单独的停顿/犹豫词（嗯、呃、哦…）以及叠用的“嗯嗯 / 啊啊 / 嗯啊”。
+        // 单个“啊”通常是句尾语气词（好啊、是啊），保留不删。
+        private static readonly char[] FillerCharsAll = { '嗯', '恩', '呃', '唔', '额', '哦', '噢', '喔', '哎', '唉', '啊' };
+        private static readonly char[] FillerCharsSingle = { '嗯', '恩', '呃', '唔', '额', '哦', '噢', '喔', '哎', '唉' };
+        private static readonly char[] FillerTrimChars = " \t\r\n，。！？、；：,.!?;:…~～-—\"'“”‘’（）()《》【】[]".ToCharArray();
+
         private readonly BlockingCollection<Action> _queue = new BlockingCollection<Action>();
         private readonly Thread _worker;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
@@ -43,6 +55,21 @@ namespace TinyAsr.Wpf.Services
         private volatile EngineState _state = EngineState.NoModel;
         private volatile string _stateMessage = "";
         private bool _disposed;
+
+        // 以下会话内状态只在引擎工作线程访问（用于判断哪些词落在静音里）
+        private double _pushedSec;          // 已送入引擎的音频时长（秒）
+        private double _noiseFloor = 0.003;
+        private int _voicedRun;             // 连续超过门限的帧数
+        private bool _speechSeen;
+        private double _lastVoicedEndSec;   // 最后一次检测到说话时的音频时刻（秒）
+        private volatile bool _filterFillers = true;
+
+        /// <summary>是否过滤单字语气词（嗯、呃、哦…）与叠用语气词（嗯嗯、啊啊…）；单个“啊”保留。</summary>
+        public bool FilterFillers
+        {
+            get { return _filterFillers; }
+            set { _filterFillers = value; }
+        }
 
         public EngineState State { get { return _state; } }
         public string StateMessage { get { return _stateMessage; } }
@@ -124,6 +151,7 @@ namespace TinyAsr.Wpf.Services
             {
                 if (_models == IntPtr.Zero) return;
                 FreeSession();
+                ResetSessionTracking();
 
                 string lang = ResolveLanguage(_languagePref, _langs);
                 string err;
@@ -149,7 +177,8 @@ namespace TinyAsr.Wpf.Services
                 try
                 {
                     // 所有音频原样送入引擎：静音/停顿由引擎内部的 Silero VAD 切句与压缩处理，
-                    // 应用层不再自行截断（截断会让停顿短于引擎的 0.48s 判句点，导致长句永不落句、精度下降）。
+                    // 应用层不截断任何一帧（截断会让停顿短于引擎的 0.48s 判句点，导致长句永不落句、精度下降）。
+                    UpdateVoiceTracking(copy);
                     string json = TinyAsrNative.SessionPush(_session, copy, copy.Length);
                     ProcessEvents(json);
                 }
@@ -188,6 +217,78 @@ namespace TinyAsr.Wpf.Services
                     SetState(EngineState.Ready, "");
                 }
             });
+        }
+
+        private void ResetSessionTracking()
+        {
+            _pushedSec = 0;
+            _noiseFloor = 0.003;
+            _voicedRun = 0;
+            _speechSeen = false;
+            _lastVoicedEndSec = 0;
+        }
+
+        /// <summary>
+        /// 仅用于记录“最后说话时刻”（自适应 RMS 门限）：连续两帧超过门限才算开口。
+        /// 只统计，不丢弃任何音频帧。
+        /// </summary>
+        private void UpdateVoiceTracking(float[] frame)
+        {
+            double sum = 0;
+            for (int i = 0; i < frame.Length; i++) sum += frame[i] * frame[i];
+            double rms = Math.Sqrt(sum / Math.Max(1, frame.Length));
+            double frameSec = frame.Length / 16000.0;
+
+            double gate = Math.Max(VoiceFloorRms, _noiseFloor * 2.0);
+            bool voiced = rms > gate;
+            if (voiced)
+            {
+                _voicedRun++;
+                _noiseFloor += (rms - _noiseFloor) * 0.003;
+            }
+            else
+            {
+                _voicedRun = 0;
+                _noiseFloor += (rms - _noiseFloor) * 0.06;
+            }
+
+            if (voiced && (_speechSeen || _voicedRun >= 2))
+            {
+                _speechSeen = true;
+                _lastVoicedEndSec = _pushedSec + frameSec;
+            }
+            _pushedSec += frameSec;
+        }
+
+        /// <summary>
+        /// 过滤落在静音里的音尾幻觉词：起点晚于“最后说话时刻 + 余量”的词丢弃。
+        /// 正常语音（包括叠词“谢谢”“看看”）的起点都在说话区间内，不受影响。
+        /// </summary>
+        private List<Word> FilterWords(List<Word> words)
+        {
+            if (!_speechSeen || words.Count == 0) return words;
+            double limit = _lastVoicedEndSec + PostSpeechWordMarginSec;
+            bool anyDropped = false;
+            for (int i = 0; i < words.Count; i++)
+            {
+                Word w = words[i];
+                if (w != null && w.HasTime && w.Start > limit)
+                {
+                    anyDropped = true;
+                    break;
+                }
+            }
+            if (!anyDropped) return words;
+
+            var result = new List<Word>(words.Count);
+            for (int i = 0; i < words.Count; i++)
+            {
+                Word w = words[i];
+                if (w == null || string.IsNullOrEmpty(w.Text)) continue;
+                if (w.HasTime && w.Start > limit) continue;
+                result.Add(w);
+            }
+            return result;
         }
 
         private void Post(Action action)
@@ -287,8 +388,10 @@ namespace TinyAsr.Wpf.Services
                 string type = GetString(dict, "type");
                 if (type == "commit")
                 {
-                    // 引擎自身的流式/重解码去重与 VAD 判句已经处理了重复词与静音幻觉，这里原样采用。
-                    string text = FormatWords(ToWords(dict, "words"));
+                    // 引擎自身已处理流式/重解码的重复词；这里再清掉尾静音音尾幻觉词与语气词
+                    var words = FilterWords(ToWords(dict, "words"));
+                    if (_filterFillers) words = RemoveFillers(words);
+                    string text = FormatWords(words);
                     if (text.Length > 0)
                     {
                         var h = CommitReceived;
@@ -300,8 +403,10 @@ namespace TinyAsr.Wpf.Services
                     var words = new List<Word>();
                     words.AddRange(ToWords(dict, "open"));
                     words.AddRange(ToWords(dict, "tail"));
+                    var filtered = FilterWords(words);
+                    if (_filterFillers) filtered = RemoveFillers(filtered);
                     var h = PartialReceived;
-                    if (h != null) h(FormatWords(words));
+                    if (h != null) h(FormatWords(filtered));
                 }
                 else if (type == "replace")
                 {
@@ -354,6 +459,80 @@ namespace TinyAsr.Wpf.Services
             {
                 return false;
             }
+        }
+
+        private static bool IsFillerCore(string core)
+        {
+            if (string.IsNullOrEmpty(core)) return false;
+            for (int i = 0; i < core.Length; i++)
+            {
+                if (Array.IndexOf(FillerCharsAll, core[i]) < 0) return false;
+            }
+            // 单字：单个“啊”按句尾语气词保留；其余单字（嗯/呃/哦…）视为停顿词
+            if (core.Length == 1) return Array.IndexOf(FillerCharsSingle, core[0]) >= 0;
+            // 多字：全部由语气字组成（嗯嗯、啊啊、嗯啊、呃呃…）视为语气词
+            return true;
+        }
+
+        /// <summary>
+        /// 去掉语气词词元；如果被去掉的是句子末尾且带句末标点（。！？），把标点留给前一个保留词。
+        /// 只处理整词都是语气字的词元，不会动“金额”“好啊”这类包含实词的词。
+        /// </summary>
+        private static List<Word> RemoveFillers(List<Word> words)
+        {
+            if (words == null || words.Count == 0) return words;
+            var result = new List<Word>(words.Count);
+            bool changed = false;
+            for (int i = 0; i < words.Count; i++)
+            {
+                Word w = words[i];
+                if (w == null) continue;
+                string text = w.Text ?? "";
+                int a = 0, b = text.Length - 1;
+                while (a <= b && Array.IndexOf(FillerTrimChars, text[a]) >= 0) a++;
+                while (b >= a && Array.IndexOf(FillerTrimChars, text[b]) >= 0) b--;
+                string core = a <= b ? text.Substring(a, b - a + 1) : "";
+                if (!IsFillerCore(core))
+                {
+                    result.Add(w);
+                    continue;
+                }
+                changed = true;
+                bool isLast = true;
+                for (int k = i + 1; k < words.Count; k++)
+                {
+                    if (words[k] != null && !string.IsNullOrEmpty(words[k].Text)) { isLast = false; break; }
+                }
+                if (isLast && result.Count > 0 && b + 1 < text.Length)
+                {
+                    char endPunct = '\0';
+                    string trailing = text.Substring(b + 1);
+                    for (int k = 0; k < trailing.Length; k++)
+                    {
+                        if ("。！？!?".IndexOf(trailing[k]) >= 0) { endPunct = trailing[k]; break; }
+                    }
+                    if (endPunct != '\0')
+                    {
+                        Word prev = result[result.Count - 1];
+                        string pt = prev.Text ?? "";
+                        char lastChar = pt.Length > 0 ? pt[pt.Length - 1] : '\0';
+                        if ("。！？!?".IndexOf(lastChar) >= 0)
+                        {
+                            // 前一个词已经有句末标点，无需处理
+                        }
+                        else if ("，,、；;：:".IndexOf(lastChar) >= 0)
+                        {
+                            // 前一个词以逗号等停顿标点结尾：替换成句末标点（“好的，嗯。” → “好的。”）
+                            prev.Text = pt.Substring(0, pt.Length - 1) + endPunct;
+                        }
+                        else
+                        {
+                            prev.Text = pt + endPunct;
+                        }
+                    }
+                }
+            }
+            return changed ? result : words;
         }
 
         private static string FormatWords(List<Word> words)

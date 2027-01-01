@@ -257,6 +257,17 @@
                                         </StackPanel>
                                         <CheckBox x:Name="QuickOverlaySwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="Toggle_Changed" Unchecked="Toggle_Changed"/>
                                     </Grid>
+                                    <Grid Margin="0,0,0,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="过滤语气词" FontSize="12" Foreground="{StaticResource Brush.TextBody}"/>
+                                            <TextBlock Text="去掉单独的 嗯 / 呃 / 哦 等停顿词，保留句尾的“啊”" Style="{StaticResource TxtCap}" FontSize="10" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="QuickFillerSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="Toggle_Changed" Unchecked="Toggle_Changed"/>
+                                    </Grid>
 
                                     <Border Style="{StaticResource RowDivider}" Margin="0,8,0,8"/>
                                     <Grid Margin="0,0,0,6">
@@ -558,6 +569,14 @@
                                             <TextBlock Text="触发时在目标窗口所在屏幕底部显示麦克风与实时文字" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="SetOverlaySwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SetToggle_Changed" Unchecked="SetToggle_Changed"/>
+                                    </Grid>
+                                    <Grid Margin="0,0,0,7">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="过滤语气词" FontSize="12.5" Foreground="{StaticResource Brush.TextBody}"/>
+                                            <TextBlock Text="去掉单独的 嗯 / 呃 / 哦 等停顿词与“嗯嗯 / 啊啊”叠用，保留句尾单个“啊”" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
+                                        </StackPanel>
+                                        <CheckBox x:Name="SetFillerSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SetToggle_Changed" Unchecked="SetToggle_Changed"/>
                                     </Grid>
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

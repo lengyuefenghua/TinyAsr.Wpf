@@ -365,9 +365,12 @@ namespace TinyAsr.Wpf
                 SetHideSwitch.IsChecked = _settings.HideOnStart;
                 QuickOverlaySwitch.IsChecked = _settings.ShowOverlay;
                 SetOverlaySwitch.IsChecked = _settings.ShowOverlay;
+                QuickFillerSwitch.IsChecked = _settings.FilterFillers;
+                SetFillerSwitch.IsChecked = _settings.FilterFillers;
                 SetCloseTraySwitch.IsChecked = _settings.CloseToTray;
                 SetAutoStartSwitch.IsChecked = _settings.AutoStart;
                 SetAdminSwitch.IsChecked = _settings.RunAsAdmin;
+                if (_engine != null) _engine.FilterFillers = _settings.FilterFillers;
 
                 int threads = NearestOption(_settings.Threads, new[] { 2, 4, 6, 8 });
                 _settings.Threads = threads;
@@ -520,10 +523,13 @@ namespace TinyAsr.Wpf
             _settings.AppendSpace = QuickTrailingSwitch.IsChecked == true;
             _settings.HideOnStart = QuickHideSwitch.IsChecked == true;
             _settings.ShowOverlay = QuickOverlaySwitch.IsChecked == true;
+            _settings.FilterFillers = QuickFillerSwitch.IsChecked == true;
+            _engine.FilterFillers = _settings.FilterFillers;
             _applying = true;
             SetTrailingSwitch.IsChecked = _settings.AppendSpace;
             SetHideSwitch.IsChecked = _settings.HideOnStart;
             SetOverlaySwitch.IsChecked = _settings.ShowOverlay;
+            SetFillerSwitch.IsChecked = _settings.FilterFillers;
             _applying = false;
             if (!_settings.ShowOverlay && _overlay != null) _overlay.Cancel();
             SaveSettings();
@@ -535,11 +541,14 @@ namespace TinyAsr.Wpf
             _settings.AppendSpace = SetTrailingSwitch.IsChecked == true;
             _settings.HideOnStart = SetHideSwitch.IsChecked == true;
             _settings.ShowOverlay = SetOverlaySwitch.IsChecked == true;
+            _settings.FilterFillers = SetFillerSwitch.IsChecked == true;
+            _engine.FilterFillers = _settings.FilterFillers;
             _settings.CloseToTray = SetCloseTraySwitch.IsChecked == true;
             _applying = true;
             QuickTrailingSwitch.IsChecked = _settings.AppendSpace;
             QuickHideSwitch.IsChecked = _settings.HideOnStart;
             QuickOverlaySwitch.IsChecked = _settings.ShowOverlay;
+            QuickFillerSwitch.IsChecked = _settings.FilterFillers;
             _applying = false;
             if (!_settings.ShowOverlay && _overlay != null) _overlay.Cancel();
             SaveSettings();
