@@ -28,7 +28,7 @@
 - **按住说话，松开输入**：默认按住右 Ctrl 说话，松开后自动输入到刚才的前台窗口，不用切换窗口、不用复制粘贴。
 - **首次使用引导**：第一次启动自动弹出三步向导——欢迎说明 → 准备运行环境（下拉选择 11 个内置语言模型之一 + Silero VAD，一键下载、下载源可选、进度 / 取消 / 重试）→ 触发键（含自定义键盘键与鼠标侧键）与输入方式；模型或 VAD 缺失时，听写页会常驻「未就绪引导卡片」提供一键下载 / 打开声库 / 进度 / 重试。已经装好模型与 VAD 的老用户自动记为已看过、不弹向导；静默自启动时也不弹，之后可从托盘恢复窗口时再检查；想重看可到「设置 → 关于 → 重新查看…」。
 - **触发键可选（含自定义按键与鼠标侧键）**：右 Ctrl、右 Alt、菜单键、长按空格（阈值 300/350/400/500 ms 可选）四个预设，也可以在「设置 → 触发方式 → 自定义按键」按下想用的按键（键盘 F1–F24、Insert、Home、End、PageUp/PageDown、Pause、ScrollLock、CapsLock、左 Ctrl / 左 Alt / 左 Shift / 右 Shift，或鼠标侧键后退 / 前进、鼠标中键），按住说话、松开结束；触发键会被拦截，不会在目标窗口误触快捷键、弹出菜单或触发浏览器后退/前进。
-- **像素方块风界面**：原创草方块、泥土、石头、白桦木板、红石 / 钻石 / 金锭配色，像素倒角按钮、物品栏页签、开 / 关方块开关与经验条式声纹；所有纹理与图标均由 WPF 矢量 `DrawingBrush` / `Geometry` 及 `System.Drawing` 自绘，不依赖任何外部贴图或字体文件。
+- **像素方块风界面**：原创草方块、泥土、石头、白桦木板、红石 / 钻石 / 金锭配色，像素倒角按钮、物品栏页签、开 / 关方块开关与经验条式声纹；所有纹理与图标均由 WPF 矢量 `DrawingBrush` / `Geometry` 及 `System.Drawing` 自绘，不依赖任何外部贴图或字体文件。自绘的像素麦克风方块应用图标（多尺寸 `app.ico`）同时用于 exe、窗口、任务栏与 Alt+Tab，与托盘图标风格统一。
 - **悬浮识别条（HUD）**：触发时出现在目标屏幕底部居中，按住时方块为红石红色、松开回到石头灰色；说话时左右各三道方头声纹随音量律动；实时文字显示在像素黑底聊天框中，单行贴近方块、多行向上撑高（最多两行）；不抢焦点、鼠标穿透、不进入 Alt+Tab。
 - **完全离线识别**：模型下载完成后，语音识别、VAD 切句、文本处理全部在本机完成，不上传语音或文字，无遥测。
 - **中文输入法友好**：默认使用剪贴板粘贴注入（兼容绝大多数程序与中文输入法），也可切换为 Unicode 直接打字或仅复制到剪贴板。
@@ -116,6 +116,7 @@
 
 - **[使用说明](docs/USAGE.md)**：安装、首次配置、听写操作、触发键、悬浮条、输入方式、设置项、托盘、数据位置、常见问题与排查。
 - **[开发与架构说明](docs/DEVELOPMENT.md)**：构建环境、目录结构、线程模型、识别会话、触发钩子、悬浮条定位、样式体系、自测方法与发布检查清单。
+- **[变更日志](CHANGELOG.md)**：各版本的变更记录（GitHub Release 的更新内容也由此生成）。
 - **[版权与第三方声明](THIRD-PARTY-NOTICES.md)**：本项目版权、参考项目 TinyASR Studio、tinyasr / Silero VAD / 模型 / .NET / 字体的来源与许可、商标与非关联声明。
 - **[LICENSE](LICENSE)**：GNU GPL v3.0 全文。
 
@@ -139,6 +140,7 @@ Start-Process src\TinyAsr.Wpf\bin\x64\Debug\net472\TinyAsr.Wpf.exe
 dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe engine scripts\tts-test.wav
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe commit
+& tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe onboarding
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe trigger
 & tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe hud speak 6
 ```
@@ -147,15 +149,18 @@ dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
 
 ### 自动构建与发布（GitHub Actions）
 
-仓库内置工作流 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)：推送到 `main` 或提交 PR 时，GitHub Actions 自动在 `windows-latest` 上构建 Debug / Release、运行离线自测并把免安装 zip 上传为构建产物；推送 `v*` 标签时，校验标签与工程 `Version` 一致后自动创建 GitHub Release 并附上 zip 与 `.sha256`。
+仓库内置工作流 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)：推送到 `main` 或提交 PR 时，GitHub Actions 自动在 `windows-latest` 上构建 Debug / Release、运行离线自测并把免安装 zip 上传为构建产物；推送 `v*` 标签时，校验标签与工程 `Version` 一致后，从 [CHANGELOG.md](CHANGELOG.md) 提取该版本的更新内容并拼接通用下载/校验/许可说明作为 Release 正文（找不到对应版本小节会直接失败），再自动创建 GitHub Release 并附上 zip 与 `.sha256`。
 
 ```powershell
-# 发布新版本：先改 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 Version，提交后打标签推送
-git tag v0.1.0
-git push origin v0.1.0
+# 发布新版本：
+# 1) 改 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 Version
+# 2) 在 CHANGELOG.md 顶部新增 "## [x.y.z] - 日期" 小节，写明本版本变更
+# 3) 提交后打标签推送（标签必须与 Version 一致，例如 Version=0.6.0 对应 v0.6.0）
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
-本地想先打包可以用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1`（先完成 Release 构建），产物在 `publish/`。
+本地想先打包可以用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package-release.ps1`（先完成 Release 构建），产物在 `publish/`；本地预览某个版本的 Release 正文可用 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\get-release-notes.ps1 -Version 0.6.0 -OutFile publish\release-notes.md`。应用图标由 `scripts\generate-app-icon.ps1` 从 16×16 像素母版重新生成（一般不需要手动运行，`Assets\app.ico` 已随仓库提交）。
 
 ## 项目结构
 
@@ -166,6 +171,7 @@ TinyAsr.Wpf/
 │  └─ release-notes.md           Release 说明模板
 ├─ LICENSE                       GPL-3.0 全文
 ├─ THIRD-PARTY-NOTICES.md        版权与第三方组件声明
+├─ CHANGELOG.md                  按版本维护的变更日志（Release 正文来源）
 ├─ README.md
 ├─ docs/
 │  ├─ USAGE.md                   用户使用说明
@@ -182,9 +188,10 @@ TinyAsr.Wpf/
 │  ├─ Models/                    AppSettings / OnboardingPolicy / ModelCatalog / ModelStore / ModelDownloader
 │  ├─ Services/                  TriggerService / AudioCapture / AsrEngine / TextInjector / TrayService / StartupService
 │  ├─ Native/                    TinyAsrNative / Win32 P/Invoke
+│  ├─ Assets/app.ico             自绘像素麦克风方块应用图标（多尺寸，脚本生成）
 │  └─ Themes/Styles.xaml         像素方块风样式与控件模板
-├─ tests/EngineSmoke/            控制台自测（engine / inject / download / commit / onboarding / hud / mic）
-├─ scripts/                      窗口截图、发布打包脚本（package-release.ps1）、TTS 测试音频
+├─ tests/EngineSmoke/            控制台自测（engine / inject / trigger / download / commit / onboarding / hud / mic）
+├─ scripts/                      窗口截图、发布打包（package-release.ps1）、图标生成（generate-app-icon.ps1）、发布说明提取（get-release-notes.ps1）、TTS 测试音频
 └─ design/                       当前版本真实界面截图
 ```
 

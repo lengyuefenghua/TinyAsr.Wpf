@@ -101,14 +101,24 @@ jobs:
           name: TinyAsr.Wpf-win-x64
           path: publish
 
+      - name: Generate release notes from CHANGELOG
+        shell: pwsh
+        run: |
+          [xml]$proj = Get-Content src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -Raw -Encoding UTF8
+          $version = @($proj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ }) | Select-Object -First 1
+          if (-not $version) { throw 'Version not found in TinyAsr.Wpf.csproj' }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\get-release-notes.ps1 -Version $version -OutFile publish\release-notes.md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Create GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:GITHUB_REF_NAME
-          $files = @(Get-ChildItem publish -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          $files = @(Get-ChildItem publish -File | Where-Object { $_.Extension -in '.zip', '.sha256' } | Sort-Object Name | ForEach-Object { $_.FullName })
           if ($files.Count -eq 0) { throw 'No release assets found in publish/' }
+          if (-not (Test-Path publish\release-notes.md)) { throw 'Missing publish\release-notes.md (CHANGELOG section?)' }
           $files | ForEach-Object { Write-Host "asset: $_" }
-          & gh release create $tag @files --title "随声听写 $tag" --notes-file .github\release-notes.md --verify-tag
+          & gh release create $tag @files --title "随声听写 $tag" --notes-file publish\release-notes.md --verify-tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

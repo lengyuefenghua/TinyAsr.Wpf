@@ -12,10 +12,11 @@
     <AssemblyName>TinyAsr.Wpf</AssemblyName>
     <RootNamespace>TinyAsr.Wpf</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
     <Deterministic>true</Deterministic>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <Product>随声听写</Product>
     <AssemblyTitle>随声听写</AssemblyTitle>
     <Company>随声听写</Company>
@@ -35,6 +36,11 @@
     <Reference Include="System.Web" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 自绘像素方块应用图标：同时嵌入 exe（ApplicationIcon）并作为 WPF 资源供窗口 / 任务栏使用 -->
+    <Resource Include="Assets\app.ico" />
   </ItemGroup>
 
   <ItemGroup>

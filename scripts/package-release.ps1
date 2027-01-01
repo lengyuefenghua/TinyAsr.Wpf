@@ -30,7 +30,7 @@ if (-not (Test-Path $outFull)) { New-Item -ItemType Directory -Force -Path $outF
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'docs') | Out-Null
 
 foreach ($f in $required) { Copy-Item (Join-Path $bin $f) (Join-Path $stage $f) }
-foreach ($f in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md')) {
+foreach ($f in @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md', 'CHANGELOG.md')) {
     Copy-Item (Join-Path $root $f) (Join-Path $stage $f)
 }
 Copy-Item (Join-Path $root 'docs\USAGE.md') (Join-Path $stage 'docs\USAGE.md')

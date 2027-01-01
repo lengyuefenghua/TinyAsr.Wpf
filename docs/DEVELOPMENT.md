@@ -46,6 +46,7 @@ TinyAsr.Wpf/
 │  └─ release-notes.md            Release 说明模板
 ├─ LICENSE                         GPL-3.0 全文
 ├─ THIRD-PARTY-NOTICES.md         版权、第三方组件与商标声明
+├─ CHANGELOG.md                   按版本维护的变更日志（Release 正文来源）
 ├─ README.md                      项目首页
 ├─ docs/
 │  ├─ USAGE.md                    用户手册
@@ -76,13 +77,16 @@ TinyAsr.Wpf/
 │  ├─ Native/
 │  │  ├─ TinyAsrNative.cs         tinyasr.dll P/Invoke 封装
 │  │  └─ Win32.cs                 user32 / kernel32 P/Invoke 与前台窗口信息
+│  ├─ Assets/app.ico              自绘像素麦克风方块应用图标（多尺寸，脚本生成，嵌入 exe 并作窗口图标）
 │  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
 │  ├─ app.manifest                DPI 感知（PerMonitorV2）等
-│  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64）
+│  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64；ApplicationIcon 指向 Assets\app.ico）
 ├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
 │  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
+│  ├─ generate-app-icon.ps1       从 16×16 像素母版生成多尺寸 Assets\app.ico
+│  ├─ get-release-notes.ps1       按版本从 CHANGELOG.md 提取更新内容并拼接通用 Release 说明
 │  └─ tts-test.wav                引擎离线测试语音
 └─ design/                        当前版本的真实界面截图
 ```
@@ -178,6 +182,7 @@ TinyAsr.Wpf/
 - 控件模板：`BtnBase` / `BtnPrimary` / `BtnSecondary` / `BtnLink`、`TitleBtn`、`NavTab`（物品栏页签）、`SegRadio`、`OptionRadio`（像素格勾选）、`ToggleSwitch`（开 / 关按钮）、`SlimBar`（经验条式进度条）、像素滚动条。
 - 字体：`Font.UI` / `Font.Brand` 使用 `SimSun, NSimSun, 宋体, Microsoft YaHei UI`，`Font.Mono` 使用 `Cascadia Mono, Consolas, ...`，图标字体 `Segoe Fluent Icons, Segoe MDL2 Assets`；窗口开启 `TextOptions.TextRenderingMode="Aliased"` 以保持点阵感。
 - 配色分两套语义：卡片/木板上的深色文字（`Brush.Text*`）与深色背景上的浅色文字（`Brush.Text*OnDark`）；顶栏状态胶囊使用亮色 hex。
+- 应用图标：`Assets/app.ico` 由 `scripts/generate-app-icon.ps1` 用 `System.Drawing` 从 16×16 像素母版（深色描边、石头高光/暗边、米白像素麦克风、草绿高光，与托盘 `TrayService.CreateTrayIcon` 同一造型）按最近邻放大生成 16/20/24/32/40/48/64/256 共 8 个尺寸的 32 位 BGRA DIB 帧（无外部贴图）；`.csproj` 用 `<ApplicationIcon>` 嵌入 exe，同时以 WPF `Resource` 引入并在 `MainWindow` 的 `Icon="Assets/app.ico"` 使用，使窗口、任务栏、Alt+Tab、资源管理器与任务管理器一致。已固定到任务栏的旧快捷方式可能缓存旧图标，取消固定后重新固定或重启资源管理器即可刷新。
 
 ### 5.7 启动流程、管理员模式与开机自启
 
@@ -353,9 +358,10 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 - [ ] `dotnet build` Debug 与 Release 均 0 警告 0 错误
 - [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit` 与 `EngineSmoke onboarding` 通过
 - [ ] 仓库内没有本机个人路径、模型文件、构建产物（`bin/`、`obj/` 已被 `.gitignore` 忽略）
-- [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
+- [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`CHANGELOG.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
 - [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致
 - [ ] 版本号（`TinyAsr.Wpf.csproj` 的 `Version`）与 Release 标签一致
+- [ ] `CHANGELOG.md` 顶部有与版本号一致的 `## [x.y.z] - 日期` 小节，且 `scripts\get-release-notes.ps1 -Version x.y.z` 能提取出该版本的更新内容
 
 ## 11. 持续集成与发布（GitHub Actions）
 
@@ -373,24 +379,43 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-v<Version>-win-x64.zip` 与同名 `.sha256`，并上传为构建产物 `TinyAsr.Wpf-win-x64`。
 
 **发布任务（release，仅 `v*` 标签）**
-1. 校验标签名与 `TinyAsr.Wpf.csproj` 的 `<Version>` 完全一致（`<Version>` 为 `0.1.0` 对应标签 `v0.1.0`），不一致则失败。
-2. 下载构建产物，用预装的 `gh` CLI 创建 GitHub Release（标题「随声听写 vX.Y.Z」，正文来自 `.github/release-notes.md`），附件为 zip 与 `.sha256`。
-3. 工作流使用内置 `GITHUB_TOKEN`（`permissions: contents: write`），不需要额外 Secrets。
+1. 校验标签名与 `TinyAsr.Wpf.csproj` 的 `<Version>` 完全一致（`<Version>` 为 `0.6.0` 对应标签 `v0.6.0`），不一致则失败。
+2. 下载构建产物；调用 `scripts/get-release-notes.ps1 -Version <Version> -OutFile publish\release-notes.md` 生成发布正文。
+3. 用预装的 `gh` CLI 创建 GitHub Release（标题「随声听写 vX.Y.Z」，正文来自刚生成的 `publish\release-notes.md`），附件仅收集 `publish/` 下的 `.zip` 与 `.sha256`。
+4. 工作流使用内置 `GITHUB_TOKEN`（`permissions: contents: write`），不需要额外 Secrets。
+
+**变更日志与 Release 正文生成（`CHANGELOG.md` + `scripts/get-release-notes.ps1`）**
+
+- 根目录 `CHANGELOG.md` 按版本维护，小节标题格式为 `## [x.y.z] - YYYY-MM-DD`；正文用 `### 新增 / 改进 / 修复 / 文档` 等分组，面向用户描述变更。
+- `get-release-notes.ps1`：
+  - 接受 `-Version 0.6.0`（也允许 `v0.6.0`），按精确版本号匹配 `## [x.y.z]` 小节标题，截取到下一个 `## ` 二级标题之前；
+  - 找不到对应小节或小节为空时抛出错误并以非零退出码结束（发布任务因此失败，不会退回通用说明）；标签校验已保证版本号与 `Version` 一致；
+  - 把首行标题改写为 `## 更新内容 · vx.y.z（YYYY-MM-DD）`，再追加分隔线与 `.github/release-notes.md` 的通用页脚（下载与运行 / 校验 / 文档与许可），以 UTF-8 无 BOM 写入 `-OutFile`；不传 `-OutFile` 时直接输出到标准输出；
+  - 脚本为 UTF-8 with BOM，兼容 Windows PowerShell 5.1 与 PowerShell 7。
+- `.github/release-notes.md` 只保留与版本无关的通用说明；历史版本的具体功能变化都写在 `CHANGELOG.md` 中（已补全 `0.1.0`–`0.6.0`）。已在 GitHub 上发布的旧 Release 正文不会自动回写，如需修正可在本地安装 `gh` 后执行 `gh release edit <tag> --notes-file <提取出的说明文件>`。
+- 本地预览某版本 Release 正文：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\get-release-notes.ps1 -Version 0.6.0 -OutFile publish\release-notes.md
+```
 
 **发布新版本流程**
 
 ```powershell
-# 1) 更新 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 <Version> 并提交、推送 main
-# 2) 打标签并推送，触发自动发布
-git tag v0.1.0
-git push origin v0.1.0
+# 1) 更新 src\TinyAsr.Wpf\TinyAsr.Wpf.csproj 的 <Version>
+# 2) 在 CHANGELOG.md 顶部新增 "## [x.y.z] - 日期" 小节，写明本版本的用户可见变更
+# 3) 本地确认 Release 正文可提取（可选）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\get-release-notes.ps1 -Version 0.6.0
+# 4) 提交、推送 main；打标签并推送，触发自动发布（标签必须与 Version 一致）
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
-> 标签与 `Version` 不一致时构建任务的 zip 名称仍是工程版本，发布任务会直接报错而不会发出附件名与标签不符的 Release。
+> 标签与 `Version` 不一致时构建任务的 zip 名称仍是工程版本，发布任务会直接报错而不会发出附件名与标签不符的 Release；`CHANGELOG.md` 缺少对应小节时发布任务同样会在创建 Release 前失败。
 
 **发布包内容（`scripts/package-release.ps1`）**
 
-`TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`docs/USAGE.md`，全部放在 `TinyAsr.Wpf-v<Version>-win-x64/` 目录下。脚本只读取已有的 Release 构建输出，不会重新编译；本地复现：
+`TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`CHANGELOG.md`、`docs/USAGE.md`，全部放在 `TinyAsr.Wpf-v<Version>-win-x64/` 目录下。脚本只读取已有的 Release 构建输出，不会重新编译；本地复现：
 
 ```powershell
 dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Release -p:Platform=x64
