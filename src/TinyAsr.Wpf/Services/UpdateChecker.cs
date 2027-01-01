@@ -25,6 +25,7 @@ namespace TinyAsr.Wpf.Services
         public string ZipName { get; set; } = "";
         public string ZipUrl { get; set; } = "";
         public long ZipSize { get; set; }
+        public string ZipSha256 { get; set; } = "";   // Release API 资产自带的 sha256 digest（若提供）
         public string Sha256Url { get; set; } = "";
     }
 
@@ -39,10 +40,61 @@ namespace TinyAsr.Wpf.Services
         public const string RepoName = "TinyAsr.Wpf";
         public const string LatestReleaseApi = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases/latest";
         public const string ReleasesPageUrl = "https://github.com/" + RepoOwner + "/" + RepoName + "/releases";
+        public const string UpdaterTempFolderName = "TinyAsr.Wpf-updater";
+        public const string DownloadedZipName = "TinyAsr.Wpf-win-x64.zip";
+
+        /// <summary>自动更新下载缓存目录：%LocalAppData%\TinyAsrWpf\updates。</summary>
+        public static string UpdatesDirectory
+        {
+            get
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                return Path.Combine(local, "TinyAsrWpf", "updates");
+            }
+        }
+
+        /// <summary>
+        /// 清理上次更新遗留的临时文件：%TEMP%\TinyAsr.Wpf-updater 下的更新器副本/工作目录，
+        /// 以及 %LocalAppData%\TinyAsrWpf\updates 里的旧更新包/未完成 .part。正在运行的文件会自动跳过。
+        /// </summary>
+        public static void CleanupStaleArtifacts()
+        {
+            try
+            {
+                string root = Path.Combine(Path.GetTempPath(), UpdaterTempFolderName);
+                if (Directory.Exists(root)) TryDeleteDirectory(root);
+            }
+            catch { }
+            try
+            {
+                string dir = UpdatesDirectory;
+                if (Directory.Exists(dir))
+                {
+                    foreach (string f in Directory.GetFiles(dir))
+                    {
+                        try { File.Delete(f); } catch { }
+                    }
+                    try
+                    {
+                        if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void TryDeleteDirectory(string path)
+        {
+            try { if (Directory.Exists(path)) Directory.Delete(path, true); } catch { }
+        }
 
         private const int CheckTimeoutMs = 10000;
-        private const int DownloadResponseTimeoutMs = 15000;
-        private const int DownloadStallTimeoutMs = 25000;
+        private const int DownloadResponseTimeoutMs = 8000;   // 与模型下载一致：响应头 8 秒
+        private const int DownloadStallTimeoutMs = 15000;     // 连续 15 秒无数据视为卡死
+        private const int DownloadSlowGraceMs = 20000;        // 非「仅官方」模式下，20 秒内不足 400 KB 则换下一个源
+        private const long DownloadSlowMinBytes = 400 * 1024;
+        private const int ShaFetchTimeoutMs = 6000;           // 获取 .sha256 小文件的单地址等待上限
 
         private static readonly HttpClient Client = CreateClient();
 
@@ -211,6 +263,7 @@ namespace TinyAsr.Wpf.Services
                             info.ZipName = name;
                             info.ZipUrl = url;
                             info.ZipSize = GetLong(a, "size");
+                            info.ZipSha256 = NormalizeSha256Digest(GetString(a, "digest"));
                         }
                     }
                 }
@@ -234,82 +287,177 @@ namespace TinyAsr.Wpf.Services
             return info;
         }
 
-        /// <summary>下载更新 zip 到 destPath，校验 zip 文件头与（若提供）.sha256，先写 .part 再原子替换。</summary>
-        public static async Task DownloadAsync(UpdateInfo info, string destPath, IProgress<DownloadProgressInfo> progress, CancellationToken ct)
+        /// <summary>
+        /// 按下载源返回更新包的候选地址：official 只用 GitHub 官方；mirror 先国内 gh-proxy 镜像再回退官方；
+        /// auto（默认）先官方直连，失败 / 超时 / 过慢再依次切换国内镜像。
+        /// </summary>
+        public static List<string> CandidateDownloadUrls(UpdateInfo info, string source)
+        {
+            var list = new List<string>();
+            if (info == null || string.IsNullOrEmpty(info.ZipUrl)) return list;
+            string mode = ModelCatalog.NormalizeSource(source);
+            AppendZipOrShaCandidates(list, info.ZipUrl, mode, mode == ModelCatalog.SourceMirror);
+            return list;
+        }
+
+        /// <summary>按下载源返回 .sha256 校验文件的候选地址：校验小文件始终先试 GitHub 官方，失败再走镜像。</summary>
+        public static List<string> CandidateSha256Urls(UpdateInfo info, string source)
+        {
+            var list = new List<string>();
+            if (info == null || string.IsNullOrEmpty(info.Sha256Url) || !string.IsNullOrEmpty(info.ZipSha256)) return list;
+            AppendZipOrShaCandidates(list, info.Sha256Url, ModelCatalog.NormalizeSource(source), preferMirror: false);
+            return list;
+        }
+
+        private static void AppendZipOrShaCandidates(List<string> list, string officialUrl, string mode, bool preferMirror)
+        {
+            bool mirrorable = IsGithubWebUrl(officialUrl);
+            if (!mirrorable || mode == ModelCatalog.SourceOfficial)
+            {
+                list.Add(officialUrl);
+                return;
+            }
+            if (mode == ModelCatalog.SourceMirror && preferMirror)
+            {
+                foreach (var m in ModelCatalog.MirrorUrls(officialUrl)) list.Add(m);
+                list.Add(officialUrl);
+                return;
+            }
+            // auto 的更新包，以及所有模式的 .sha256：官方直连优先，失败 / 超时后再走国内镜像
+            list.Add(officialUrl);
+            foreach (var m in ModelCatalog.MirrorUrls(officialUrl)) list.Add(m);
+        }
+
+        private static bool IsGithubWebUrl(string url)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            string host = uri.Host.ToLowerInvariant();
+            return host == "github.com" || host == "www.github.com";
+        }
+
+        /// <summary>
+        /// 下载更新 zip 到 destPath：按下载源依次尝试官方与国内镜像地址，每个地址都有响应超时、停滞超时与低速切换；
+        /// 先写 .part，校验 zip 文件头与 SHA-256（Release API digest 或 .sha256 资产），通过后再原子替换目标文件。
+        /// </summary>
+        public static async Task DownloadAsync(UpdateInfo info, string destPath, IProgress<DownloadProgressInfo> progress, CancellationToken ct, string source = ModelCatalog.SourceAuto)
         {
             if (info == null || string.IsNullOrEmpty(info.ZipUrl))
+                throw new InvalidOperationException("该版本没有可下载的更新包，请打开发布页手动下载");
+            var urls = CandidateDownloadUrls(info, source);
+            if (urls.Count == 0)
                 throw new InvalidOperationException("该版本没有可下载的更新包，请打开发布页手动下载");
             string dir = Path.GetDirectoryName(destPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string part = destPath + ".part";
+            string mode = ModelCatalog.NormalizeSource(source);
+            Exception last = null;
             try
             {
-                using (var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                ct.ThrowIfCancellationRequested();
+                // 优先用 Release API 资产自带的 digest；没有时再尝试读取 .sha256 资产（先官方，失败再镜像）
+                string expected = info.ZipSha256 ?? "";
+                if (expected.Length == 0)
+                    expected = await FetchExpectedSha256Async(info, source, ct).ConfigureAwait(false);
+
+                for (int i = 0; i < urls.Count; i++)
                 {
-                    attemptCts.CancelAfter(DownloadResponseTimeoutMs);
-                    using (var req = new HttpRequestMessage(HttpMethod.Get, info.ZipUrl))
-                    using (var resp = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token).ConfigureAwait(false))
+                    ct.ThrowIfCancellationRequested();
+                    try
                     {
-                        if (!resp.IsSuccessStatusCode)
-                            throw new InvalidOperationException("下载失败：HTTP " + (int)resp.StatusCode);
-                        long total = resp.Content.Headers.ContentLength ?? info.ZipSize;
-                        long bytes = 0;
-                        var sw = Stopwatch.StartNew();
-                        var emitSw = Stopwatch.StartNew();
-                        var buffer = new byte[64 * 1024];
-                        using (var http = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
-                        using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, true))
-                        {
-                            attemptCts.CancelAfter(DownloadStallTimeoutMs);
-                            while (true)
-                            {
-                                ct.ThrowIfCancellationRequested();
-                                int n = await http.ReadAsync(buffer, 0, buffer.Length, attemptCts.Token).ConfigureAwait(false);
-                                attemptCts.CancelAfter(DownloadStallTimeoutMs);
-                                if (n <= 0) break;
-                                await file.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
-                                bytes += n;
-                                if (emitSw.ElapsedMilliseconds >= 120 && progress != null)
-                                {
-                                    emitSw.Restart();
-                                    progress.Report(NewProgress(bytes, total, sw));
-                                }
-                            }
-                            await file.FlushAsync(ct).ConfigureAwait(false);
-                            file.Flush(true);
-                        }
-                        if (bytes < 1024) throw new InvalidOperationException("下载的更新包为空或不完整");
-                        byte[] head = new byte[2];
-                        using (var fs = File.OpenRead(part))
-                        {
-                            if (fs.Read(head, 0, 2) != 2 || head[0] != 0x50 || head[1] != 0x4B)
-                                throw new InvalidOperationException("下载的更新包不是有效的 zip 文件");
-                        }
-
-                        if (!string.IsNullOrEmpty(info.Sha256Url))
-                        {
-                            string expected = await FetchExpectedSha256Async(info.Sha256Url, ct).ConfigureAwait(false);
-                            if (expected.Length > 0)
-                            {
-                                string actual = ComputeSha256(part);
-                                if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-                                    throw new InvalidOperationException("更新包 SHA-256 校验失败，已丢弃下载文件");
-                            }
-                        }
-
-                        if (File.Exists(destPath)) File.Delete(destPath);
-                        File.Move(part, destPath);
-                        if (progress != null) progress.Report(NewProgress(bytes, bytes, sw));
+                        await DownloadOneAsync(info, urls[i], destPath, progress, ct, mode != ModelCatalog.SourceOfficial, expected).ConfigureAwait(false);
+                        try { info.ZipSha256 = ComputeSha256(destPath); } catch { }
+                        return;
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        // 当前地址响应超时 / 传输停滞 / 过慢：换下一个候选（官方或镜像）重试
+                        last = new TimeoutException("等待响应或传输超时");
+                        TryDelete(part);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        last = ex;
+                        TryDelete(part);
                     }
                 }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("下载超时或连接中断，请检查网络后重试");
-            }
-            finally
+            catch (OperationCanceledException)
             {
                 TryDelete(part);
+                throw;
+            }
+            TryDelete(part);
+            throw new Exception("下载失败：" + (last != null ? last.Message : "未知错误"));
+        }
+
+        private static async Task DownloadOneAsync(UpdateInfo info, string url, string destPath, IProgress<DownloadProgressInfo> progress, CancellationToken ct, bool allowSlowAbort, string expectedSha256)
+        {
+            string part = destPath + ".part";
+            using (var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                attemptCts.CancelAfter(DownloadResponseTimeoutMs);
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                using (var resp = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, attemptCts.Token).ConfigureAwait(false))
+                {
+                    if (!resp.IsSuccessStatusCode)
+                        throw new InvalidOperationException("HTTP " + (int)resp.StatusCode);
+                    long total = resp.Content.Headers.ContentLength ?? info.ZipSize;
+                    long bytes = 0;
+                    byte[] head = new byte[2];
+                    int headGot = 0;
+                    var sw = Stopwatch.StartNew();
+                    var emitSw = Stopwatch.StartNew();
+                    var buffer = new byte[64 * 1024];
+                    using (var http = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                    using (var file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, true))
+                    {
+                        attemptCts.CancelAfter(DownloadStallTimeoutMs);
+                        while (true)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            int n = await http.ReadAsync(buffer, 0, buffer.Length, attemptCts.Token).ConfigureAwait(false);
+                            attemptCts.CancelAfter(DownloadStallTimeoutMs);
+                            if (n <= 0) break;
+                            if (headGot < 2)
+                            {
+                                for (int i = 0; i < n && headGot < 2; i++) head[headGot++] = buffer[i];
+                            }
+                            await file.WriteAsync(buffer, 0, n, ct).ConfigureAwait(false);
+                            bytes += n;
+
+                            if (allowSlowAbort && bytes < DownloadSlowMinBytes && sw.ElapsedMilliseconds >= DownloadSlowGraceMs)
+                                throw new IOException("下载速度过慢（" + (bytes / 1024) + " KB / " + (sw.ElapsedMilliseconds / 1000) + " 秒）");
+
+                            if (emitSw.ElapsedMilliseconds >= 120 && progress != null)
+                            {
+                                emitSw.Restart();
+                                progress.Report(NewProgress(bytes, total, sw));
+                            }
+                        }
+                        await file.FlushAsync(ct).ConfigureAwait(false);
+                        file.Flush(true);
+                    }
+                    if (bytes < 1024) throw new InvalidOperationException("下载的更新包为空或不完整");
+                    if (headGot < 2 || head[0] != 0x50 || head[1] != 0x4B)
+                        throw new InvalidOperationException("下载的更新包不是有效的 zip 文件");
+
+                    if (!string.IsNullOrEmpty(expectedSha256))
+                    {
+                        string actual = ComputeSha256(part);
+                        if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException("更新包 SHA-256 校验失败，已丢弃下载文件");
+                    }
+
+                    if (File.Exists(destPath)) File.Delete(destPath);
+                    File.Move(part, destPath);
+                    if (progress != null) progress.Report(NewProgress(bytes, bytes, sw));
+                }
             }
         }
 
@@ -325,38 +473,65 @@ namespace TinyAsr.Wpf.Services
             };
         }
 
-        private static async Task<string> FetchExpectedSha256Async(string url, CancellationToken ct)
+        /// <summary>依次尝试 .sha256 资产的候选地址（先官方、再镜像），全部失败或内容无效时返回空字符串。</summary>
+        private static async Task<string> FetchExpectedSha256Async(UpdateInfo info, string source, CancellationToken ct)
         {
-            try
+            var urls = CandidateSha256Urls(info, source);
+            foreach (var url in urls)
             {
-                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                ct.ThrowIfCancellationRequested();
+                try
                 {
-                    cts.CancelAfter(CheckTimeoutMs);
-                    using (var resp = await Client.GetAsync(url, cts.Token).ConfigureAwait(false))
+                    using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                     {
-                        if (!resp.IsSuccessStatusCode) return "";
-                        string text = (await resp.Content.ReadAsStringAsync().ConfigureAwait(false) ?? "").Trim();
-                        int cut = text.IndexOfAny(new[] { ' ', '\t', '\r', '\n' });
-                        string token = cut >= 0 ? text.Substring(0, cut) : text;
-                        if (token.Length != 64) return "";
-                        for (int i = 0; i < token.Length; i++)
+                        cts.CancelAfter(ShaFetchTimeoutMs);
+                        using (var resp = await Client.GetAsync(url, cts.Token).ConfigureAwait(false))
                         {
-                            char c = token[i];
-                            bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                            if (!hex) return "";
+                            if (!resp.IsSuccessStatusCode) continue;
+                            string text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false) ?? "";
+                            string token = ParseSha256Token(text);
+                            if (token.Length == 64) return token;
                         }
-                        return token;
                     }
                 }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    // 当前地址超时：换下一个候选
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 当前地址网络错误：换下一个候选
+                }
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            return "";
+        }
+
+        private static string ParseSha256Token(string text)
+        {
+            string trimmed = (text ?? "").Trim();
+            int cut = trimmed.IndexOfAny(new[] { ' ', '\t', '\r', '\n' });
+            string token = cut >= 0 ? trimmed.Substring(0, cut) : trimmed;
+            if (token.Length != 64) return "";
+            for (int i = 0; i < token.Length; i++)
             {
-                return "";
+                char c = token[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return "";
             }
-            catch
-            {
-                return "";
-            }
+            return token;
+        }
+
+        /// <summary>解析 Release API 资产里的 digest（格式 "sha256:&lt;64 位十六进制&gt;"），无效时返回空字符串。</summary>
+        private static string NormalizeSha256Digest(string digest)
+        {
+            string d = (digest ?? "").Trim();
+            if (d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) d = d.Substring(7);
+            d = d.ToLowerInvariant();
+            return ParseSha256Token(d).ToLowerInvariant();
         }
 
         private static string ComputeSha256(string path)

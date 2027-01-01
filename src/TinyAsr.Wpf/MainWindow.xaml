@@ -454,12 +454,12 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
                                         <TextBlock Text="下载源" Style="{StaticResource TxtSheetTitle}"/>
-                                        <TextBlock Text="模型与 VAD 共用" Style="{StaticResource TxtCap}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                                        <TextBlock Text="模型、VAD 与更新包共用" Style="{StaticResource TxtCap}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                     </Grid>
                                     <RadioButton x:Name="SrcAuto" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="auto" Checked="ModelSource_Checked">
                                         <StackPanel>
                                             <TextBlock Text="自动（推荐）" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/>
-                                            <TextBlock Text="先试 GitHub 官方源；连接失败、超时或过慢时自动切换国内镜像" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+                                            <TextBlock Text="先试 GitHub 官方源；连接失败、超时或过慢时自动切换国内镜像（模型与更新包）" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </RadioButton>
                                     <RadioButton x:Name="SrcMirror" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="mirror" Checked="ModelSource_Checked">
@@ -471,10 +471,10 @@
                                     <RadioButton x:Name="SrcOfficial" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="official" Checked="ModelSource_Checked">
                                         <StackPanel>
                                             <TextBlock Text="仅 GitHub 官方" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/>
-                                            <TextBlock Text="只从 dkaraush/tinyasr 官方地址下载，不经过任何第三方镜像" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+                                            <TextBlock Text="只从 GitHub 官方地址下载，不经过任何第三方镜像" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </RadioButton>
-                                    <TextBlock Text="官方来源：GitHub · dkaraush/tinyasr。国内镜像为第三方公益加速节点，仅转发下载，可能限流或不稳定；下载后仍校验 gzip 文件头与解压 CRC。首次下载完成后识别全程离线。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0"/>
+                                    <TextBlock Text="官方来源：模型来自 GitHub · dkaraush/tinyasr，更新包来自本仓库 Releases。国内镜像为第三方公益加速节点，仅转发下载，可能限流或不稳定；下载后仍校验 gzip 文件头与解压 CRC（模型）或 zip 文件头与 SHA-256（更新包）。首次下载完成后识别全程离线。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0"/>
                                 </StackPanel>
                             </Border>
 

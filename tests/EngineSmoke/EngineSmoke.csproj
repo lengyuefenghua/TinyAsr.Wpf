@@ -15,10 +15,13 @@
 
   <ItemGroup>
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\TinyAsr.Wpf\TinyAsr.Wpf.csproj" />
+    <ProjectReference Include="..\..\src\TinyAsr.Updater\TinyAsr.Updater.csproj" />
     <None Include="..\..\native\tinyasr.dll">
       <Link>tinyasr.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

@@ -59,7 +59,7 @@
                 <TextBlock x:Name="StatusText" Grid.Column="0" Style="{StaticResource TxtDim}" FontSize="11" VerticalAlignment="Center"
                            TextWrapping="Wrap" LineHeight="16" Margin="0,0,12,0"/>
                 <Button x:Name="BtnReleasePage" Grid.Column="1" Style="{StaticResource BtnSecondary}" Content="打开发布页" Margin="0,0,8,0" VerticalAlignment="Center" Click="BtnReleasePage_Click"/>
-                <Button x:Name="BtnDownload" Grid.Column="2" Style="{StaticResource BtnPrimary}" Content="下载更新包" VerticalAlignment="Center" Click="BtnDownload_Click"/>
+                <Button x:Name="BtnDownload" Grid.Column="2" Style="{StaticResource BtnPrimary}" Content="立即更新" VerticalAlignment="Center" Click="BtnDownload_Click"/>
             </Grid>
         </Grid>
     </Border>

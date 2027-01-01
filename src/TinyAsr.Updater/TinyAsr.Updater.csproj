@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>7.3</LangVersion>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AssemblyName>TinyAsr.Updater</AssemblyName>
+    <RootNamespace>TinyAsr.Updater</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\TinyAsr.Wpf\Assets\app.ico</ApplicationIcon>
+    <Deterministic>true</Deterministic>
+    <Version>0.6.4</Version>
+    <Product>随声听写</Product>
+    <AssemblyTitle>随声听写更新器</AssemblyTitle>
+    <Company>随声听写</Company>
+    <Copyright>Copyright © 2027 TinyAsr.Wpf contributors</Copyright>
+    <Description>随声听写自动更新器：等待主程序退出后解压新版本、替换文件并重启</Description>
+  </PropertyGroup>
+
+  <!--
+    不引用任何第三方 NuGet 包：只使用 .NET Framework 自带的
+    System.IO.Compression（解压发布包）与 System.Windows.Forms（仅错误提示框）。
+  -->
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+</Project>

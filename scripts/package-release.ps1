@@ -15,14 +15,19 @@ $version = @($xml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-
 if (-not $version) { throw 'Version not found in TinyAsr.Wpf.csproj' }
 
 $bin = Join-Path $root "src\TinyAsr.Wpf\bin\x64\$Configuration\net472"
-$required = @('TinyAsr.Wpf.exe', 'TinyAsr.Wpf.exe.config', 'tinyasr.dll')
+$required = @('TinyAsr.Wpf.exe', 'TinyAsr.Wpf.exe.config', 'tinyasr.dll', 'TinyAsr.Updater.exe')
 foreach ($f in $required) {
     if (-not (Test-Path (Join-Path $bin $f))) {
         throw "Missing build output '$f' in $bin (build $Configuration first)"
     }
 }
 
-$name = "TinyAsr.Wpf-v$version-win-x64"
+# Both the zip file name and the top-level folder inside it are fixed to
+# TinyAsr.Wpf-win-x64, so each update extracts to / overwrites the same folder
+# instead of creating a new versioned folder. The project version is still
+# checked by the release workflow and recorded in the packaged CHANGELOG.
+# Keep this script ASCII-only: Windows PowerShell 5.1 misreads BOM-less UTF-8.
+$name = 'TinyAsr.Wpf-win-x64'
 $outFull = Join-Path $root $OutDir
 $stage = Join-Path $outFull $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }

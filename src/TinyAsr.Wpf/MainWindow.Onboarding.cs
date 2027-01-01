@@ -392,10 +392,10 @@ namespace TinyAsr.Wpf
         {
             string mode = ModelCatalog.NormalizeSource(source);
             if (mode == ModelCatalog.SourceMirror)
-                return "国内镜像优先：先走第三方加速节点（gh-proxy.com 等），失败再回退官方源。";
+                return "国内镜像优先：先走第三方加速节点（gh-proxy.com 等），失败再回退官方源；模型、VAD 与更新包共用。";
             if (mode == ModelCatalog.SourceOfficial)
-                return "仅 GitHub 官方：只从 dkaraush/tinyasr 官方地址下载，不经过任何第三方镜像。";
-            return "自动（推荐）：先试 GitHub 官方源；连接失败、超时或过慢时自动切换国内镜像。";
+                return "仅 GitHub 官方：只从 GitHub 官方地址下载，不经过任何第三方镜像。";
+            return "自动（推荐）：先试 GitHub 官方源；连接失败、超时或过慢时自动切换国内镜像（模型与更新包共用）。";
         }
 
         private void SetWizardBadge(Border badge, TextBlock text, bool ok, string okText, string noText)

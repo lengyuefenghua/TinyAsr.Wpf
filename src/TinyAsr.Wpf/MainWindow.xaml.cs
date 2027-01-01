@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -972,7 +975,8 @@ namespace TinyAsr.Wpf
                     _updateWindow.Close();
                     _updateWindow = null;
                 }
-                var w = new UpdateWindow(info);
+                var w = new UpdateWindow(info, _settings.ModelSource);
+                w.InstallRequested += StartUpdateInstall;
                 if (MainWindowOnScreen)
                 {
                     w.Owner = this;
@@ -993,6 +997,93 @@ namespace TinyAsr.Wpf
             {
                 ShowToast("无法打开更新窗口：" + ex.Message);
             }
+        }
+
+        /// <summary>下载并校验完成后：把更新器复制到临时目录并启动，随后主程序退出让更新器替换文件并重启。</summary>
+        private string StartUpdateInstall(UpdateInfo info, string zipPath)
+        {
+            string createdRunDir = null;
+            try
+            {
+                string appDir = "";
+                try { appDir = Path.GetDirectoryName(StartupService.CurrentExePath) ?? ""; } catch { }
+                if (string.IsNullOrEmpty(appDir)) appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+                string updaterSource = Path.Combine(appDir, "TinyAsr.Updater.exe");
+                if (!File.Exists(updaterSource))
+                    return "缺少更新器 TinyAsr.Updater.exe，请打开发布页手动下载更新包";
+                if (string.IsNullOrEmpty(zipPath) || !File.Exists(zipPath))
+                    return "更新包不存在，请重试";
+
+                // 更新器复制到临时目录运行，避免更新时锁住程序目录里的 TinyAsr.Updater.exe 自身
+                string runDir = Path.Combine(Path.GetTempPath(), UpdateChecker.UpdaterTempFolderName, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(runDir);
+                createdRunDir = runDir;
+                string updaterPath = Path.Combine(runDir, "TinyAsr.Updater.exe");
+                File.Copy(updaterSource, updaterPath, true);
+
+                var args = new List<string>
+                {
+                    "--zip", zipPath,
+                    "--target", appDir,
+                    "--pid", Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture),
+                };
+                if (info != null && !string.IsNullOrEmpty(info.LatestVersion))
+                {
+                    args.Add("--version");
+                    args.Add(info.LatestVersion);
+                }
+                if (info != null && !string.IsNullOrEmpty(info.ZipSha256))
+                {
+                    args.Add("--sha256");
+                    args.Add(info.ZipSha256);
+                }
+                args.Add("--original-admin");
+                args.Add(Win32.IsCurrentProcessElevated() ? "1" : "0");
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = updaterPath,
+                    Arguments = string.Join(" ", args.ConvertAll(QuoteProcessArg)),
+                    WorkingDirectory = runDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                Process.Start(psi);
+                Dispatcher.BeginInvoke(new Action(ExitApplication));
+                return null;
+            }
+            catch (Exception ex)
+            {
+                try { if (!string.IsNullOrEmpty(createdRunDir)) Directory.Delete(createdRunDir, true); } catch { }
+                return ex.Message;
+            }
+        }
+
+        private static string QuoteProcessArg(string arg)
+        {
+            string a = arg ?? "";
+            if (a.Length == 0) return "\"\"";
+            if (a.IndexOfAny(new[] { ' ', '\t', '\n', '\v', '"' }) < 0) return a;
+            var sb = new StringBuilder();
+            sb.Append('"');
+            int backslashes = 0;
+            for (int i = 0; i < a.Length; i++)
+            {
+                char c = a[i];
+                if (c == '\\') { backslashes++; continue; }
+                if (c == '"')
+                {
+                    sb.Append('\\', backslashes * 2 + 1);
+                    sb.Append('"');
+                    backslashes = 0;
+                    continue;
+                }
+                if (backslashes > 0) { sb.Append('\\', backslashes); backslashes = 0; }
+                sb.Append(c);
+            }
+            if (backslashes > 0) sb.Append('\\', backslashes * 2);
+            sb.Append('"');
+            return sb.ToString();
         }
 
         private void SetAdmin_Changed(object sender, RoutedEventArgs e)

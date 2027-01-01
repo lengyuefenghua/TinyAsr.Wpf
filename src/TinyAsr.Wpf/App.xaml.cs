@@ -16,6 +16,7 @@ namespace TinyAsr.Wpf
         private const string MutexName = "TinyAsr.Wpf.SingleInstance";
         private Mutex _mutex;
         private bool _ownsMutex;
+        private DispatcherTimer _cleanupTimer;
 
         // 给任务栏 / 任务管理器一个稳定的应用身份
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
@@ -79,6 +80,21 @@ namespace TinyAsr.Wpf
             }
 
             DispatcherUnhandledException += OnDispatcherUnhandledException;
+
+            // 自动更新完成后清理上一次更新留下的临时更新器/工作目录与下载缓存；
+            // 刚重启时更新器进程可能还没完全退出，2 秒后再补一次清理。
+            try { UpdateChecker.CleanupStaleArtifacts(); } catch { }
+            try
+            {
+                _cleanupTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+                _cleanupTimer.Tick += (s, tickArgs) =>
+                {
+                    try { _cleanupTimer.Stop(); } catch { }
+                    try { UpdateChecker.CleanupStaleArtifacts(); } catch { }
+                };
+                _cleanupTimer.Start();
+            }
+            catch { }
 
             try
             {
@@ -205,6 +221,7 @@ namespace TinyAsr.Wpf
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try { if (_cleanupTimer != null) _cleanupTimer.Stop(); } catch { }
             ReleaseOwnedMutex();
             base.OnExit(e);
         }

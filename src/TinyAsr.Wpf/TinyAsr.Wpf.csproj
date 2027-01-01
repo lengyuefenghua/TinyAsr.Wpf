@@ -16,7 +16,7 @@
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
     <Deterministic>true</Deterministic>
-    <Version>0.6.3</Version>
+    <Version>0.6.4</Version>
     <Product>随声听写</Product>
     <AssemblyTitle>随声听写</AssemblyTitle>
     <Company>随声听写</Company>
@@ -48,6 +48,18 @@
       <Link>tinyasr.dll</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- 自动更新器独立 exe：项目引用保证先编译，再复制到主程序输出目录并随发布包分发 -->
+    <None Include="..\TinyAsr.Updater\bin\x64\$(Configuration)\net472\TinyAsr.Updater.exe">
+      <Link>TinyAsr.Updater.exe</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TinyAsr.Updater\TinyAsr.Updater.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <Private>false</Private>
+    </ProjectReference>
   </ItemGroup>
 
 </Project>

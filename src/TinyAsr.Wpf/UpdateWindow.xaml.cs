@@ -12,19 +12,23 @@ using TinyAsr.Wpf.Services;
 namespace TinyAsr.Wpf
 {
     /// <summary>
-    /// 发现新版本时弹出的提示窗口：显示更新说明，可打开发布页或下载更新 zip（下载完成后由用户退出程序手动替换）。
+    /// 发现新版本时弹出的提示窗口：显示更新说明，可打开发布页或点「立即更新」自动完成下载、校验与重启更新。
     /// </summary>
     public partial class UpdateWindow : Window
     {
+        /// <summary>下载并校验完成后触发：参数为 (更新信息, 更新包路径)，返回 null 表示已开始更新，返回错误文本表示失败。</summary>
+        public event Func<UpdateInfo, string, string> InstallRequested;
+
         private readonly UpdateInfo _info;
+        private readonly string _downloadSource;
         private CancellationTokenSource _downloadCts;
-        private bool _downloaded;
-        private string _downloadedPath = "";
+        private bool _installStarted;
         private bool _closed;
 
-        public UpdateWindow(UpdateInfo info)
+        public UpdateWindow(UpdateInfo info, string downloadSource = ModelCatalog.SourceAuto)
         {
             _info = info ?? throw new ArgumentNullException("info");
+            _downloadSource = ModelCatalog.NormalizeSource(downloadSource);
             InitializeComponent();
             Loaded += (s, e) => ApplyInfo();
             Closing += OnClosing;
@@ -50,10 +54,10 @@ namespace TinyAsr.Wpf
             {
                 BtnDownload.Visibility = Visibility.Visible;
                 BtnDownload.Content = _info.ZipSize > 0
-                    ? "下载更新包（" + (_info.ZipSize / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）"
-                    : "下载更新包";
+                    ? "立即更新（" + (_info.ZipSize / 1048576.0).ToString("0.0", CultureInfo.InvariantCulture) + " MB）"
+                    : "立即更新";
             }
-            StatusText.Text = "下载后请退出随声听写，解压并替换程序目录；配置与模型会保留。";
+            StatusText.Text = "点击「立即更新」会自动下载、校验、替换文件并重启到新版本；配置与模型会保留，临时文件与备份会自动清理。";
         }
 
         private void Header_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -81,11 +85,7 @@ namespace TinyAsr.Wpf
 
         private async void BtnDownload_Click(object sender, RoutedEventArgs e)
         {
-            if (_downloaded)
-            {
-                OpenDownloadFolder();
-                return;
-            }
+            if (_installStarted) return;
             if (_downloadCts != null)
             {
                 // 正下载中：按钮充当「取消下载」
@@ -119,20 +119,31 @@ namespace TinyAsr.Wpf
                     if (_closed || !ReferenceEquals(_downloadCts, cts)) return;
                     StatusText.Text = FormatProgress(p);
                 });
-                await UpdateChecker.DownloadAsync(_info, dest, progress, cts.Token);
+                await UpdateChecker.DownloadAsync(_info, dest, progress, cts.Token, _downloadSource);
                 if (_closed || !ReferenceEquals(_downloadCts, cts)) return;
-                _downloaded = true;
-                _downloadedPath = dest;
-                BtnDownload.IsEnabled = true;
-                BtnDownload.Content = "打开所在文件夹";
-                BtnReleasePage.IsEnabled = !string.IsNullOrEmpty(_info.ReleaseUrl);
-                StatusText.Text = "已下载并校验：" + dest + "。请退出随声听写后解压替换程序文件。";
+
+                StatusText.Text = "下载并校验完成，正在启动更新器…";
+                var handler = InstallRequested;
+                string error = handler != null ? handler(_info, dest) : "无法启动更新器。";
+                if (_closed) return;
+                if (!string.IsNullOrEmpty(error))
+                {
+                    BtnDownload.IsEnabled = true;
+                    BtnDownload.Content = "重试更新";
+                    BtnReleasePage.IsEnabled = !string.IsNullOrEmpty(_info.ReleaseUrl);
+                    StatusText.Text = "更新失败：" + error;
+                    return;
+                }
+                _installStarted = true;
+                BtnDownload.IsEnabled = false;
+                BtnReleasePage.IsEnabled = false;
+                StatusText.Text = "正在重启并更新，请稍候…";
             }
             catch (OperationCanceledException)
             {
                 if (_closed || !ReferenceEquals(_downloadCts, cts)) return;
                 BtnDownload.IsEnabled = true;
-                BtnDownload.Content = "重新下载";
+                BtnDownload.Content = "立即更新";
                 BtnReleasePage.IsEnabled = !string.IsNullOrEmpty(_info.ReleaseUrl);
                 StatusText.Text = "已取消下载。";
             }
@@ -140,15 +151,15 @@ namespace TinyAsr.Wpf
             {
                 if (_closed || !ReferenceEquals(_downloadCts, cts)) return;
                 BtnDownload.IsEnabled = true;
-                BtnDownload.Content = "重试下载";
+                BtnDownload.Content = "重试更新";
                 BtnReleasePage.IsEnabled = !string.IsNullOrEmpty(_info.ReleaseUrl);
-                StatusText.Text = "下载失败：" + ex.Message;
+                StatusText.Text = "更新失败：" + ex.Message;
             }
             finally
             {
                 if (ReferenceEquals(_downloadCts, cts)) _downloadCts = null;
                 try { cts.Dispose(); } catch { }
-                if (!_closed && _downloadCts == null) BtnDownload.IsEnabled = true;
+                if (!_closed && _downloadCts == null && !_installStarted) BtnDownload.IsEnabled = true;
             }
         }
 
@@ -167,36 +178,13 @@ namespace TinyAsr.Wpf
 
         private string ResolveDestination()
         {
-            string downloads = "";
-            try { downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); } catch { }
-            if (string.IsNullOrEmpty(downloads)) downloads = Path.Combine(Path.GetTempPath(), "TinyAsr.Wpf-updates");
-            try { Directory.CreateDirectory(downloads); }
-            catch
-            {
-                downloads = Path.Combine(Path.GetTempPath(), "TinyAsr.Wpf-updates");
-                Directory.CreateDirectory(downloads);
-            }
+            string dir = UpdateChecker.UpdatesDirectory;
+            Directory.CreateDirectory(dir);
             string name = Path.GetFileName(_info.ZipName ?? "");
-            if (string.IsNullOrEmpty(name)) name = "TinyAsr.Wpf-v" + _info.LatestVersion + "-win-x64.zip";
+            if (string.IsNullOrEmpty(name)) name = UpdateChecker.DownloadedZipName;
             foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
             if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) name += ".zip";
-            return Path.Combine(downloads, name);
-        }
-
-        private void OpenDownloadFolder()
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(_downloadedPath) && File.Exists(_downloadedPath))
-                {
-                    var psi = new ProcessStartInfo("explorer.exe", "/select,\"" + _downloadedPath + "\"") { UseShellExecute = true };
-                    Process.Start(psi);
-                }
-            }
-            catch (Exception ex)
-            {
-                StatusText.Text = "无法打开文件夹：" + ex.Message;
-            }
+            return Path.Combine(dir, name);
         }
 
         private void BtnReleasePage_Click(object sender, RoutedEventArgs e)

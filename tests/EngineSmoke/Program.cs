@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using TinyAsr.Wpf.Models;
@@ -25,6 +27,7 @@ namespace EngineSmoke
             if (mode == "commit") return TestCommit();
             if (mode == "onboarding") return TestOnboarding();
             if (mode == "update") return TestUpdate(args.Length > 1 && args[1] == "live", args.Length > 1 && args[1] == "ui");
+            if (mode == "updater") return TestUpdater();
             if (mode == "overlay") return TestOverlayLifecycle();
             return TestEngine(args.Length > 1 ? args[1] : "scripts\\tts-test.wav");
         }
@@ -52,8 +55,8 @@ namespace EngineSmoke
                   ""html_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.3"",
                   ""body"": ""## [0.6.3]\r\n\r\n### 修复\r\n- 测试更新说明"",
                   ""assets"": [
-                    { ""name"": ""TinyAsr.Wpf-v0.6.3-win-x64.zip.sha256"", ""size"": 96, ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-v0.6.3-win-x64.zip.sha256"" },
-                    { ""name"": ""TinyAsr.Wpf-v0.6.3-win-x64.zip"", ""size"": 7340032, ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-v0.6.3-win-x64.zip"" }
+                    { ""name"": ""TinyAsr.Wpf-win-x64.zip.sha256"", ""size"": 96, ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-win-x64.zip.sha256"" },
+                    { ""name"": ""TinyAsr.Wpf-win-x64.zip"", ""size"": 7340032, ""digest"": ""sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"", ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-win-x64.zip"" }
                   ]
                 }";
                 var info = UpdateChecker.ParseReleaseJson(sample, "0.6.2");
@@ -61,16 +64,46 @@ namespace EngineSmoke
                     && info.CurrentVersion == "0.6.2"
                     && info.ReleaseUrl == "https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.3"
                     && info.Notes.IndexOf("测试更新说明", StringComparison.Ordinal) >= 0
-                    && info.ZipName == "TinyAsr.Wpf-v0.6.3-win-x64.zip"
-                    && info.ZipUrl.EndsWith("/TinyAsr.Wpf-v0.6.3-win-x64.zip", StringComparison.Ordinal)
+                    && info.ZipName == "TinyAsr.Wpf-win-x64.zip"
+                    && info.ZipUrl.EndsWith("/TinyAsr.Wpf-win-x64.zip", StringComparison.Ordinal)
                     && info.ZipSize == 7340032
-                    && info.Sha256Url.EndsWith(".zip.sha256", StringComparison.Ordinal);
+                    && info.ZipSha256 == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    && info.Sha256Url.EndsWith("/TinyAsr.Wpf-win-x64.zip.sha256", StringComparison.Ordinal);
                 var same = UpdateChecker.ParseReleaseJson(sample, "0.6.3");
                 bool sameOk = !same.HasUpdate && same.LatestVersion == "0.6.3";
                 const string older = @"{""tag_name"":""v0.6.1"",""html_url"":""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.1"",""body"":"""",""assets"":[ {""name"":""TinyAsr.Wpf-v0.6.1-win-x64.zip"",""size"":1024,""browser_download_url"":""http://evil.example/TinyAsr.Wpf-v0.6.1-win-x64.zip""} ]}";
                 var oldInfo = UpdateChecker.ParseReleaseJson(older, "0.6.2");
                 bool olderOk = !oldInfo.HasUpdate && oldInfo.ZipUrl == "" && oldInfo.ReleaseUrl.StartsWith("https://github.com/", StringComparison.Ordinal);
                 Console.WriteLine("[update] parse=" + parseOk + " same=" + sameOk + " olderAndUnsafeZipFiltered=" + olderOk);
+
+                // 更新包下载源候选地址：官方 / gh-proxy 镜像的优先级，以及 .sha256 小文件始终官方优先
+                var candInfo = new UpdateInfo
+                {
+                    ZipUrl = "https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.4/TinyAsr.Wpf-v0.6.4-win-x64.zip",
+                    Sha256Url = "https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.4/TinyAsr.Wpf-v0.6.4-win-x64.zip.sha256",
+                };
+                var autoUrls = UpdateChecker.CandidateDownloadUrls(candInfo, ModelCatalog.SourceAuto);
+                var mirrorUrls = UpdateChecker.CandidateDownloadUrls(candInfo, ModelCatalog.SourceMirror);
+                var officialUrls = UpdateChecker.CandidateDownloadUrls(candInfo, ModelCatalog.SourceOfficial);
+                var shaMirror = UpdateChecker.CandidateSha256Urls(candInfo, ModelCatalog.SourceMirror);
+                var objectUrls = UpdateChecker.CandidateDownloadUrls(new UpdateInfo { ZipUrl = "https://objects.githubusercontent.com/a.zip" }, ModelCatalog.SourceAuto);
+                int mirrorCount = ModelCatalog.MirrorPrefixes.Length;
+                bool mirrorsOk = true;
+                for (int i = 0; i < mirrorCount; i++)
+                {
+                    string expect = ModelCatalog.MirrorPrefixes[i] + candInfo.ZipUrl;
+                    if (autoUrls.Count <= i + 1 || autoUrls[i + 1] != expect) mirrorsOk = false;
+                    if (mirrorUrls.Count <= i || mirrorUrls[i] != expect) mirrorsOk = false;
+                }
+                bool candOk = autoUrls.Count == 1 + mirrorCount && mirrorUrls.Count == 1 + mirrorCount && officialUrls.Count == 1
+                    && autoUrls[0] == candInfo.ZipUrl && mirrorUrls[mirrorCount] == candInfo.ZipUrl && officialUrls[0] == candInfo.ZipUrl
+                    && mirrorsOk
+                    && shaMirror.Count == 1 + mirrorCount && shaMirror[0] == candInfo.Sha256Url
+                    && shaMirror[1] == ModelCatalog.MirrorPrefixes[0] + candInfo.Sha256Url
+                    && objectUrls.Count == 1 && objectUrls[0] == "https://objects.githubusercontent.com/a.zip"
+                    && UpdateChecker.CandidateDownloadUrls(null, "auto").Count == 0
+                    && UpdateChecker.CandidateSha256Urls(new UpdateInfo { Sha256Url = candInfo.Sha256Url, ZipSha256 = new string('a', 64) }, "auto").Count == 0;
+                Console.WriteLine("[update] mirrorCandidates=" + candOk + " auto=" + autoUrls.Count + " mirror=" + mirrorUrls.Count + " official=" + officialUrls.Count);
 
                 bool uiOk = true;
                 if (ui)
@@ -83,7 +116,7 @@ namespace EngineSmoke
                             Source = new Uri("pack://application:,,,/TinyAsr.Wpf;component/Themes/Styles.xaml", UriKind.Absolute)
                         });
                     }
-                    var w = new TinyAsr.Wpf.UpdateWindow(info);
+                    var w = new TinyAsr.Wpf.UpdateWindow(info, ModelCatalog.SourceMirror);
                     w.Show();
                     WaitUi(300);
                     uiOk = w.IsVisible;
@@ -100,7 +133,7 @@ namespace EngineSmoke
                     Console.WriteLine("[update] UpdateWindow and AdminPromptWindow shown and closed=" + uiOk);
                 }
 
-                bool ok = verOk && parseOk && sameOk && olderOk && uiOk;
+                bool ok = verOk && parseOk && sameOk && olderOk && candOk && uiOk;
                 if (live)
                 {
                     try
@@ -865,6 +898,188 @@ namespace EngineSmoke
             Console.WriteLine("[result] commits=" + commits.Count + " -> " + string.Join(" | ", commits));
             engine.Dispose();
             return commits.Count > 0 ? 0 : 6;
+        }
+
+        // 自动更新器核心回归（纯离线、临时目录）：正常替换并清理 zip/临时/备份、
+        // 中途失败回滚、SHA 校验失败、版本不符、非法包路径。
+        private static int TestUpdater()
+        {
+            string baseDir = Path.Combine(Path.GetTempPath(), "TinyAsr.Wpf-updater-test-" + Guid.NewGuid().ToString("N"));
+            string tempRoot = Path.Combine(Path.GetTempPath(), "TinyAsr.Wpf-updater");
+            try
+            {
+                Directory.CreateDirectory(baseDir);
+
+                // 1) 正常更新：覆盖旧文件、新增新文件、保留用户文件，并清理 zip / 工作目录 / 备份
+                string target1 = Path.Combine(baseDir, "case1", "TinyAsr.Wpf-win-x64");
+                Directory.CreateDirectory(Path.Combine(target1, "docs"));
+                File.WriteAllText(Path.Combine(target1, "TinyAsr.Wpf.exe"), "old-exe");
+                File.WriteAllText(Path.Combine(target1, "TinyAsr.Wpf.exe.config"), "old-config");
+                File.WriteAllText(Path.Combine(target1, "tinyasr.dll"), "old-dll");
+                File.WriteAllText(Path.Combine(target1, "TinyAsr.Updater.exe"), "old-updater");
+                File.WriteAllText(Path.Combine(target1, "docs", "USAGE.md"), "old-doc");
+                File.WriteAllText(Path.Combine(target1, "keep.txt"), "user-file");
+                string zip1 = Path.Combine(baseDir, "TinyAsr.Wpf-win-x64.zip");
+                CreateUpdateZip(zip1, new Dictionary<string, string>
+                {
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe", "new-exe" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe.config", "new-config" },
+                    { "TinyAsr.Wpf-win-x64/tinyasr.dll", "new-dll" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Updater.exe", "new-updater" },
+                    { "TinyAsr.Wpf-win-x64/docs/USAGE.md", "new-doc" },   // 正斜杠
+                    { "TinyAsr.Wpf-win-x64\\README.md", "new-readme" },    // 反斜杠（Compress-Archive 风格）
+                });
+                string sha1 = ComputeSha256ForTest(zip1);
+                int beforeWork = CountUpdaterWorkDirs(tempRoot);
+                var logs1 = new List<string>();
+                var r1 = TinyAsr.Updater.UpdateApplier.Apply(zip1, target1, "", sha1, logs1.Add);
+                bool ok1 = r1.Success && r1.FilesReplaced == 5 && r1.FilesAdded == 1
+                    && File.ReadAllText(Path.Combine(target1, "TinyAsr.Wpf.exe")) == "new-exe"
+                    && File.ReadAllText(Path.Combine(target1, "tinyasr.dll")) == "new-dll"
+                    && File.ReadAllText(Path.Combine(target1, "TinyAsr.Updater.exe")) == "new-updater"
+                    && File.ReadAllText(Path.Combine(target1, "docs", "USAGE.md")) == "new-doc"
+                    && File.ReadAllText(Path.Combine(target1, "README.md")) == "new-readme"
+                    && File.ReadAllText(Path.Combine(target1, "keep.txt")) == "user-file"
+                    && !File.Exists(zip1) && !File.Exists(zip1 + ".part")
+                    && CountUpdaterWorkDirs(tempRoot) == beforeWork
+                    && Directory.GetFiles(Path.GetDirectoryName(target1), "*.zip*").Length == 0
+                    && logs1.Count > 0;
+                Console.WriteLine("[updater] replaceAndCleanup=" + ok1 + " replaced=" + r1.FilesReplaced + " added=" + r1.FilesAdded + " workDirs=" + beforeWork + "->" + CountUpdaterWorkDirs(tempRoot));
+
+                // 2) 中途失败回滚：目标路径被同名目录占用导致 File.Copy 失败，之前改动的文件要恢复
+                string target2 = Path.Combine(baseDir, "case2", "TinyAsr.Wpf-win-x64");
+                Directory.CreateDirectory(target2);
+                File.WriteAllText(Path.Combine(target2, "TinyAsr.Wpf.exe"), "old-exe");
+                File.WriteAllText(Path.Combine(target2, "TinyAsr.Wpf.exe.config"), "old-config");
+                File.WriteAllText(Path.Combine(target2, "tinyasr.dll"), "old-dll");
+                File.WriteAllText(Path.Combine(target2, "TinyAsr.Updater.exe"), "old-updater");
+                File.WriteAllText(Path.Combine(target2, "a.txt"), "old-a");
+                Directory.CreateDirectory(Path.Combine(target2, "z-fail.txt")); // 让最后写入的 z-fail.txt 无法作为文件覆盖
+                string zip2 = Path.Combine(baseDir, "rollback.zip");
+                CreateUpdateZip(zip2, new Dictionary<string, string>
+                {
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe", "new-exe" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe.config", "new-config" },
+                    { "TinyAsr.Wpf-win-x64/tinyasr.dll", "new-dll" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Updater.exe", "new-updater" },
+                    { "TinyAsr.Wpf-win-x64/a.txt", "new-a" },
+                    { "TinyAsr.Wpf-win-x64/b.txt", "new-b" },
+                    { "TinyAsr.Wpf-win-x64/z-fail.txt", "new-fail" },
+                });
+                beforeWork = CountUpdaterWorkDirs(tempRoot);
+                var r2 = TinyAsr.Updater.UpdateApplier.Apply(zip2, target2, "", "", null);
+                bool ok2 = !r2.Success && r2.RolledBack && !string.IsNullOrEmpty(r2.Error)
+                    && File.ReadAllText(Path.Combine(target2, "TinyAsr.Wpf.exe")) == "old-exe"
+                    && File.ReadAllText(Path.Combine(target2, "TinyAsr.Wpf.exe.config")) == "old-config"
+                    && File.ReadAllText(Path.Combine(target2, "tinyasr.dll")) == "old-dll"
+                    && File.ReadAllText(Path.Combine(target2, "TinyAsr.Updater.exe")) == "old-updater"
+                    && File.ReadAllText(Path.Combine(target2, "a.txt")) == "old-a"
+                    && !File.Exists(Path.Combine(target2, "b.txt"))
+                    && Directory.Exists(Path.Combine(target2, "z-fail.txt"))
+                    && !File.Exists(zip2)
+                    && CountUpdaterWorkDirs(tempRoot) == beforeWork;
+                Console.WriteLine("[updater] rollback=" + ok2 + " err=" + r2.Error + " rolledBack=" + r2.RolledBack + " workDirs=" + CountUpdaterWorkDirs(tempRoot));
+
+                // 3) SHA 不匹配 / 版本不符 / 非法顶层或路径穿越：拒绝且不触碰目标目录，zip 与临时目录仍被清理
+                string target3 = Path.Combine(baseDir, "case3", "TinyAsr.Wpf-win-x64");
+                Directory.CreateDirectory(target3);
+                File.WriteAllText(Path.Combine(target3, "TinyAsr.Wpf.exe"), "old-exe");
+                File.WriteAllText(Path.Combine(target3, "keep.txt"), "keep");
+                beforeWork = CountUpdaterWorkDirs(tempRoot);
+
+                string zipSha = Path.Combine(baseDir, "badsha.zip");
+                CreateUpdateZip(zipSha, new Dictionary<string, string>
+                {
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe", "new-exe" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe.config", "new-config" },
+                    { "TinyAsr.Wpf-win-x64/tinyasr.dll", "new-dll" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Updater.exe", "new-updater" },
+                });
+                var rSha = TinyAsr.Updater.UpdateApplier.Apply(zipSha, target3, "", new string('0', 64), null);
+                bool okSha = !rSha.Success && File.ReadAllText(Path.Combine(target3, "TinyAsr.Wpf.exe")) == "old-exe" && !File.Exists(zipSha);
+
+                string zipVer = Path.Combine(baseDir, "badver.zip");
+                CreateUpdateZip(zipVer, new Dictionary<string, string>
+                {
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe", "new-exe" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Wpf.exe.config", "new-config" },
+                    { "TinyAsr.Wpf-win-x64/tinyasr.dll", "new-dll" },
+                    { "TinyAsr.Wpf-win-x64/TinyAsr.Updater.exe", "new-updater" },
+                });
+                var rVer = TinyAsr.Updater.UpdateApplier.Apply(zipVer, target3, "9.9.9", "", null);
+                bool okVer = !rVer.Success && File.ReadAllText(Path.Combine(target3, "TinyAsr.Wpf.exe")) == "old-exe" && !File.Exists(zipVer);
+
+                string zipLayout = Path.Combine(baseDir, "badlayout.zip");
+                CreateUpdateZip(zipLayout, new Dictionary<string, string>
+                {
+                    { "OtherFolder/TinyAsr.Wpf.exe", "new-exe" },
+                });
+                var rLayout = TinyAsr.Updater.UpdateApplier.Apply(zipLayout, target3, "", "", null);
+                bool okLayout = !rLayout.Success && File.ReadAllText(Path.Combine(target3, "TinyAsr.Wpf.exe")) == "old-exe"
+                    && !File.Exists(Path.Combine(baseDir, "case3", "TinyAsr.Wpf.exe")) && !File.Exists(zipLayout);
+
+                string zipSlip = Path.Combine(baseDir, "zipslip.zip");
+                CreateUpdateZip(zipSlip, new Dictionary<string, string>
+                {
+                    { "TinyAsr.Wpf-win-x64/../../evil.txt", "evil" },
+                });
+                var rSlip = TinyAsr.Updater.UpdateApplier.Apply(zipSlip, target3, "", "", null);
+                bool okSlip = !rSlip.Success && !File.Exists(Path.Combine(baseDir, "evil.txt")) && !File.Exists(Path.Combine(baseDir, "case3", "evil.txt"))
+                    && !File.Exists(Path.Combine(target3, "evil.txt")) && !File.Exists(zipSlip);
+
+                bool okClean = CountUpdaterWorkDirs(tempRoot) == beforeWork;
+                bool ok3 = okSha && okVer && okLayout && okSlip && okClean;
+                Console.WriteLine("[updater] rejectBadPackages=" + ok3 + " sha=" + okSha + " version=" + okVer + " layout=" + okLayout + " zipSlip=" + okSlip + " cleanup=" + okClean);
+
+                bool ok = ok1 && ok2 && ok3;
+                Console.WriteLine("[updater] " + (ok ? "PASS" : "FAIL"));
+                return ok ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[updater] FAILED: " + ex);
+                return 2;
+            }
+            finally
+            {
+                try { if (Directory.Exists(baseDir)) Directory.Delete(baseDir, true); } catch { }
+            }
+        }
+
+        private static void CreateUpdateZip(string zipPath, Dictionary<string, string> entries)
+        {
+            if (File.Exists(zipPath)) File.Delete(zipPath);
+            using (var fs = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write))
+            using (var archive = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                foreach (var kv in entries)
+                {
+                    var entry = archive.CreateEntry(kv.Key, CompressionLevel.Optimal);
+                    using (var s = entry.Open())
+                    {
+                        byte[] bytes = Encoding.UTF8.GetBytes(kv.Value ?? "");
+                        s.Write(bytes, 0, bytes.Length);
+                    }
+                }
+            }
+        }
+
+        private static string ComputeSha256ForTest(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(path))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        private static int CountUpdaterWorkDirs(string root)
+        {
+            try { return Directory.Exists(root) ? Directory.GetDirectories(root, "work-*").Length : 0; }
+            catch { return -1; }
         }
 
         private static string FindRepoRoot()

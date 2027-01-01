@@ -2,6 +2,23 @@
 
 本文件记录「随声听写」（TinyAsr.Wpf）各版本的面向用户变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本；每个 GitHub Release 的「更新内容」由对应版本小节自动生成（通用下载/校验说明见 `.github/release-notes.md`）。
 
+## [0.6.4] - 2027-01-02
+
+### 改进
+- 发布包名称与解压目录固定：压缩包文件名固定为 `TinyAsr.Wpf-win-x64.zip`，包内顶层文件夹固定为 `TinyAsr.Wpf-win-x64/`（不再带版本号；版本号仍记录在发布页标题、`CHANGELOG.md` 与程序版本里）。程序内「立即更新」会自动替换程序目录；手动兜底更新时也只需把新 zip 解压覆盖到同一个 `TinyAsr.Wpf-win-x64` 文件夹，不用每个版本都新建或重命名目录。配置（`%AppData%\TinyAsrWpf`）与模型（`%LocalAppData%\TinyAsrWpf`）不在程序目录，不受覆盖影响。
+- 更新包下载接入国内镜像：模型、VAD、更新包下载共用「下载源」设置（自动 / 国内镜像优先 / 仅 GitHub 官方）。自动模式先直连 GitHub 官方，响应超时（8 秒）、连续 15 秒无数据或 20 秒内不足 400 KB 时自动切换 gh-proxy 国内镜像（`gh-proxy.com`、`hk.gh-proxy.org`、`ghproxy.net`）；国内镜像优先模式直接先走镜像，失败再回退官方。`.sha256` 校验文件始终先尝试 GitHub 官方（失败再走镜像）；优先使用 Release API 资产自带的 `digest`，更新包下载后仍校验 zip 文件头与 SHA-256。版本检查接口本身仍直连 GitHub API，不走镜像。
+
+### 新增
+- 自动更新与独立更新器 `TinyAsr.Updater.exe`（随发布包放在 `TinyAsr.Wpf-win-x64\` 内，.NET Framework 4.7.2、无第三方依赖）：更新窗口主按钮改为「立即更新（xx MB）」，点击后自动下载到 `%LocalAppData%\TinyAsrWpf\updates\TinyAsr.Wpf-win-x64.zip`（显示进度 / 速度，下载中可取消；保留「打开发布页」作为手动兜底，不再下载到「下载」文件夹）。下载并校验通过后，主程序把更新器复制到 `%TEMP%\TinyAsr.Wpf-updater\<guid>\` 运行并退出；更新器等待主程序退出（按 PID），解压到临时目录并校验顶层目录、必需文件、新 `TinyAsr.Wpf.exe` 版本号与 SHA-256，再备份将被覆盖的旧文件、替换为新文件并自动重启新版本。更新成功时更新器不显示窗口。
+- 失败回滚与提示：任一校验或替换步骤失败时自动恢复被修改 / 删除新增的旧文件，写入 `%LocalAppData%\TinyAsrWpf\update.log`，弹出错误提示并重新启动原版本；回滚不完整时提示手动重新解压完整包。
+- 更新后清理：无论成功失败都会删除下载的 zip / `.part`、解压暂存目录和备份目录；主程序每次启动都会清理 `%TEMP%\TinyAsr.Wpf-updater` 中残留的更新器副本 / 工作目录与 `updates` 目录里的遗留文件（刚重启时更新器进程可能尚未完全退出，启动 2 秒后再补清理一次）。
+- 受保护目录与权限保持：程序位于 Program Files 等标准用户不可写目录时，更新器自动请求一次 UAC 提权（取消则不改任何文件并重启旧版）；更新完成后按原权限级别重启主程序——原来是标准权限的经资源管理器降权重启，原来是管理员权限的保持管理员启动。
+- 迁移说明：v0.6.3 及更早版本没有更新器，需要手动更新一次到 v0.6.4；从 v0.6.4 起之后版本均可在程序内一键自动更新。
+
+### 测试
+- `EngineSmoke update` 增加发布资产 `digest` 解析、更新包与 `.sha256` 的官方 / 镜像候选顺序、非 `github.com` 地址不套镜像等断言；`update ui` 验证带下载源参数构造 `UpdateWindow`。
+- 新增 `EngineSmoke updater`：在临时目录验证正常替换并清理 zip / 工作目录 / 备份、目标被占用导致中途失败时回滚且清理、SHA-256 不匹配 / 版本不符 / 非法顶层目录 / 路径穿越均被拒绝且不触碰目标目录。
+
 ## [0.6.3] - 2027-01-02
 
 ### 改进

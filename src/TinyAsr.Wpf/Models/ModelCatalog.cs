@@ -52,14 +52,21 @@ namespace TinyAsr.Wpf.Models
         private const string OfficialGithubBase = "https://github.com/dkaraush/tinyasr/raw/main/models/";
         private const string OfficialPagesBase = "https://dkaraush.github.io/tinyasr/models/";
 
-        // 国内可访问的 GitHub 加速节点（gh-proxy 公益镜像）：在官方 raw 地址前加前缀即可转发。
+        // 国内可访问的 GitHub 加速节点（gh-proxy 公益镜像）：在官方下载地址前加前缀即可转发。
         // 它们是第三方服务，可能限流或变动；仅转发下载，失败时会自动尝试其余候选地址。
-        private static readonly string[] MirrorPrefixes =
+        public static readonly string[] MirrorPrefixes =
         {
             "https://gh-proxy.com/",
             "https://hk.gh-proxy.org/",
             "https://ghproxy.net/",
         };
+
+        /// <summary>给 GitHub 官方下载地址依次套上国内镜像前缀（用于模型、VAD 与更新包下载）。</summary>
+        public static IEnumerable<string> MirrorUrls(string officialUrl)
+        {
+            if (string.IsNullOrEmpty(officialUrl)) yield break;
+            foreach (var prefix in MirrorPrefixes) yield return prefix + officialUrl;
+        }
 
         public static string NormalizeSource(string source)
         {

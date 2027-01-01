@@ -61,7 +61,7 @@ TinyAsr.Wpf/
 │  ├─ MainWindow.Models.cs        声库：模型列表、下载/校验/加载、VAD 管理
 │  ├─ MainWindow.Onboarding.cs    首次使用引导向导、听写页未就绪引导卡片、环境下载编排
 │  ├─ OverlayWindow.xaml(.cs)     悬浮识别条：红石/石头方块、方头声纹、像素聊天气泡
-│  ├─ UpdateWindow.xaml(.cs)      检查更新弹窗：更新说明、打开发布页、下载更新包
+│  ├─ UpdateWindow.xaml(.cs)      检查更新弹窗：更新说明、打开发布页、立即更新（下载/校验/重启）
 │  ├─ AdminPromptWindow.xaml(.cs) 向管理员窗口输入被拦截时的一次性提示窗（一键以管理员身份重新启动）
 │  ├─ Models/
 │  │  ├─ AppSettings.cs           用户设置读写（%AppData%\TinyAsrWpf\settings.json）
@@ -83,8 +83,13 @@ TinyAsr.Wpf/
 │  ├─ Assets/app.ico              自绘像素麦克风方块应用图标（多尺寸，脚本生成，嵌入 exe 并作窗口图标）
 │  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
 │  ├─ app.manifest                DPI 感知（PerMonitorV2）等
-│  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64；ApplicationIcon 指向 Assets\app.ico）
-├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / update / overlay / hud / mic）
+│  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64；ApplicationIcon 指向 Assets\app.ico；生成时复制 TinyAsr.Updater.exe）
+├─ src/TinyAsr.Updater/
+│  ├─ Program.cs                  更新器入口：参数解析、等待主程序退出、按需 UAC 提权、重启（保持原权限级别）、错误提示与 update.log
+│  ├─ UpdateApplier.cs            更新核心：SHA-256 / 版本 / zip 路径与目录校验、解压、备份覆盖、失败回滚、清理临时/备份/zip
+│  ├─ app.manifest                asInvoker（需要时通过 runas 提权）
+│  └─ TinyAsr.Updater.csproj      独立更新器工程（WinExe，net472，x64，零第三方依赖）
+├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / update / updater / overlay / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
 │  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
@@ -265,11 +270,11 @@ TinyAsr.Wpf/
 ### 5.9 模型管理与下载
 
 - `ModelCatalog.Known` 内置 11 个官方模型（id / 展示名 / 语言说明 / 大小）。
-- **下载源模式**（`AppSettings.ModelSource` → `ModelCatalog.CandidateUrls(fileName, source)`，模型与 Silero VAD 共用，声库页可切换）：
+- **下载源模式**（`AppSettings.ModelSource` → `ModelCatalog.CandidateUrls(fileName, source)`，模型、Silero VAD 与更新包共用，声库页可切换）：
   - `auto`（默认）：官方直连优先，但交错排列镜像兜底 —— `raw.githubusercontent.com` → `gh-proxy.com` → `github.com/.../raw` → `hk.gh-proxy.org` → `dkaraush.github.io` → `ghproxy.net`，避免在受限网络里把三个官方地址依次等完；
   - `mirror`：国内镜像优先（`gh-proxy.com`、`hk.gh-proxy.org`、`ghproxy.net` 依次），失败再回退全部官方地址；
   - `official`：仅 `raw.githubusercontent.com`、`github.com/.../raw`、`dkaraush.github.io` 三个官方地址，不走第三方。
-  - 国内镜像为第三方 GitHub 加速节点（gh-proxy 公益服务）：URL 形式为 `<镜像前缀><官方 raw 地址>`，仅转发下载，可能限流或变动，不保证长期可用。
+  - 国内镜像为第三方 GitHub 加速节点（gh-proxy 公益服务）：`ModelCatalog.MirrorPrefixes` 定义前缀，`ModelCatalog.MirrorUrls(officialUrl)` 生成 `<镜像前缀><官方地址>`；模型使用 `raw.githubusercontent.com` 地址，更新包使用 `github.com/.../releases/download/...` 地址，仅转发下载，可能限流或变动，不保证长期可用。
 - `ModelDownloader.DownloadAsync(..., source)` 逐个尝试候选地址：
   - 响应头超时 8 秒（`ResponseTimeoutMs`）；读完响应头后，每次读取设 15 秒停滞超时（`StallTimeoutMs`）；非 `official` 模式下开始接收数据 20 秒若不足 400 KB（约 20 KB/s）主动放弃当前地址（`SlowGraceMs` / `SlowMinBytes`）。
   - 使用与调用方 `CancellationToken` 关联的每地址 `CancellationTokenSource`：用户取消时向上抛 `OperationCanceledException` 并清理 `.part`；单地址超时被捕获后换下一个候选地址，全部失败抛「下载失败：最后一次错误」。
@@ -279,14 +284,20 @@ TinyAsr.Wpf/
 - 「从本地文件添加…」支持 `.tzf` / `.tzf.gz` 模型文件和 `silero_vad.onnx` / `silero_vad.onnx.gz`，复制到模型目录后刷新并尝试加载。
 - `EngineSmoke download` 回归：默认 `auto` 模式下载 Silero VAD、`mirror` 模式通过国内镜像下载同一文件并比对两者 SHA-256 一致、取消清理 `.part`。
 
-### 5.10 软件更新检查（UpdateChecker / UpdateWindow）
+### 5.10 软件更新检查与自动更新（UpdateChecker / UpdateWindow / UpdateApplier）
 
-- **轻量检查，不自动覆盖**：`Services/UpdateChecker.cs` 用自带 `HttpClient` 请求 GitHub Releases API 的 latest 发布（`https://api.github.com/repos/lengyuefenghua/TinyAsr.Wpf/releases/latest`，默认 User-Agent `TinyAsr-Wpf/<版本>`，10 秒超时，TLS 1.2+），解析 `tag_name` / `name` / `html_url` / `body` / `assets`。`IsNewerVersion` 按 `major.minor.build` 数值比较；`ParseReleaseJson` 选取 `TinyAsr.Wpf-*.zip`（优先 `TinyAsr.Wpf` 前缀）及配套 `.zip.sha256`，只接受 `https://` 的 GitHub 域名链接。403 频率限制、404 无发布、超时等转换为中文错误。
+- **检查**：`Services/UpdateChecker.cs` 用自带 `HttpClient` 请求 GitHub Releases API 的 latest 发布（`https://api.github.com/repos/lengyuefenghua/TinyAsr.Wpf/releases/latest`，默认 User-Agent `TinyAsr-Wpf/<版本>`，10 秒超时，TLS 1.2+），解析 `tag_name` / `name` / `html_url` / `body` / `assets`。`IsNewerVersion` 按 `major.minor.build` 数值比较；`ParseReleaseJson` 选取 `TinyAsr.Wpf-*.zip`（优先 `TinyAsr.Wpf` 前缀，现固定名为 `TinyAsr.Wpf-win-x64.zip`）及配套 `.zip.sha256`，只接受 `https://` 的 GitHub 域名链接。403 频率限制、404 无发布、超时等转换为中文错误。检查只提示，不在后台强制安装。
 - **触发入口**：`MainWindow_Loaded` 启动 3 秒延时的一次性 `_updateTimer` 自动检查；托盘菜单「检查更新」（`TrayService.CheckUpdateRequested`）；「设置 → 关于 → 软件更新」的 `BtnCheckUpdate`（有缓存的新版时按钮显示「查看更新」，点击直接重新打开更新窗口，否则重新检查）。`CheckForUpdates(manual)` 用 `_checkingUpdate` 防止并发；自动检查发现新版时：主窗口可见且未在引导 / 听写 / 下载中 → 弹 `UpdateWindow`；主窗口隐藏在托盘 → 只弹托盘气泡提示，不强制弹窗；自动检查失败保持安静，只更新关于页状态。
-- **更新窗口（`UpdateWindow.xaml`）**：无边框像素卡片风格（`Card` + 顶栏拖动 + `TitleCloseBtn`），显示「发现新版本 vX.Y.Z」、当前版本 / 最新版本、可滚动的更新说明，按钮「打开发布页」（默认浏览器打开 `html_url`）与「下载更新包」（无 zip 资产时隐藏）。
-- **下载与校验（`UpdateChecker.DownloadAsync`）**：保存到 `%USERPROFILE%\Downloads`（不可用时回退 `%TEMP%\TinyAsr.Wpf-updates`），先写 `<zip>.part`；响应超时 15 秒、读取停滞超时 25 秒；进度通过 `IProgress<DownloadProgressInfo>` 回到 UI 显示百分比 / 大小 / 速度，下载中按钮变为「取消下载」；完成后校验 zip 文件头 `PK`（`50 4B`），若存在 `.sha256` 资产则读取首个 64 位十六进制哈希并用 `SHA256` 校验文件（不匹配或无效 zip 会丢弃 `.part`），再原子替换目标 zip；完成后按钮变为「打开所在文件夹」（`explorer /select,`）。关闭窗口会取消下载并清理 `.part`。
-- **安全边界**：只下载公开 release 资产、只保存到用户下载目录，不执行下载文件、不自动覆盖程序目录；`ReleaseUrl` / 资产 URL 非 GitHub https 时在解析阶段丢弃。离线或检查失败不影响听写功能。
-- **自测**：`EngineSmoke update` 覆盖版本号解析 / 比较（数值比较、同版本、旧版本、非法输入）、Release JSON 解析、zip / sha256 资产选择与非 https 链接过滤；`EngineSmoke update live` 额外真实请求一次 API；`EngineSmoke update ui` 构造并显示 / 关闭 `UpdateWindow` 与 `AdminPromptWindow`。
+- **更新窗口（`UpdateWindow.xaml`）**：无边框像素卡片风格（`Card` + 顶栏拖动 + `TitleCloseBtn`），显示「发现新版本 vX.Y.Z」、当前版本 / 最新版本、可滚动的更新说明；底部按钮「打开发布页」（默认浏览器打开 `html_url`，手动兜底）与「立即更新（xx MB）」（无 zip 资产时隐藏）。`UpdateWindow` 暴露 `event Func<UpdateInfo, string, string> InstallRequested`：下载并校验完成后把更新包路径交给 `MainWindow.StartUpdateInstall`，返回 null 表示已启动更新器（窗口随即随主程序退出），返回错误文本则显示在状态栏并允许重试。
+- **下载与校验（`UpdateChecker.DownloadAsync(..., source = ModelCatalog.SourceAuto)`）**：`UpdateWindow` 构造时接收 `MainWindow` 传入的 `_settings.ModelSource`，与模型下载共用下载源设置。更新包保存到 `%LocalAppData%\TinyAsrWpf\updates\TinyAsr.Wpf-win-x64.zip`（下载缓存目录由 `UpdateChecker.UpdatesDirectory` 提供），先写 `<zip>.part`。`CandidateDownloadUrls(info, source)` 生成候选地址：`official` 只用官方 URL；`mirror` 依次为各 gh-proxy 镜像后回退官方；`auto` 为官方在前、随后各镜像。仅当官方 URL 的 host 是 `github.com` / `www.github.com` 时才套镜像前缀（`objects.githubusercontent.com` 等只走官方）。每个候选地址响应超时 8 秒、读取停滞超时 15 秒；非 `official` 模式下开始接收数据 20 秒若不足 400 KB 则主动放弃当前地址换下一个；当前地址超时、HTTP 错误、zip 无效或 SHA-256 不匹配都会清理 `.part` 后尝试下一个。进度通过 `IProgress<DownloadProgressInfo>` 回到 UI 显示百分比 / 大小 / 速度，下载中按钮变为「取消下载」；完成后校验 zip 文件头 `PK`（`50 4B`）与 SHA-256，并把实际 SHA-256 回填到 `info.ZipSha256` 传给更新器复核，再原子替换目标 zip。关闭窗口会取消下载并清理 `.part`。
+- **SHA-256 来源**：`ParseReleaseJson` 读取所选 zip 资产的可选 `digest`（`sha256:<64 位十六进制>`）存入 `UpdateInfo.ZipSha256`；有 digest 时直接用它校验，不再请求 `.sha256` 文件。没有 digest 时 `CandidateSha256Urls` 先列官方 `.sha256` 地址、再列镜像地址（即使下载源是国内镜像优先，校验小文件也先试官方，失败再回退镜像），每地址 6 秒超时，解析首个 64 位十六进制哈希校验；全部取不到时按旧行为仅校验 zip 文件头。
+- **启动更新（`MainWindow.StartUpdateInstall`）**：要求主程序目录存在 `TinyAsr.Updater.exe`（缺少时返回错误提示手动打开发布页）。把更新器复制到 `%TEMP%\TinyAsr.Wpf-updater\<guid>\TinyAsr.Updater.exe` 再运行，避免更新器更新时锁住程序目录里的自身；命令行参数：`--zip <下载的zip> --target <程序目录> --pid <当前PID> --version <LatestVersion> --sha256 <实际哈希> --original-admin <0|1>`（`--original-admin` 取 `Win32.IsCurrentProcessElevated()`）。`Process.Start` 成功后 `Dispatcher.BeginInvoke(ExitApplication)` 退出主程序，让更新器等待 PID 退出后替换文件并重启。
+- **独立更新器（`src\TinyAsr.Updater\`，`TinyAsr.Updater.exe`）**：WinExe、net472、x64、零第三方依赖，随主程序输出与发布包放在 `TinyAsr.Wpf-win-x64\`。`Program.cs` 流程：解析参数 → 等待主程序退出（PID，30 秒超时，`--elevated-attempt` 时跳过）→ 用探针文件检测目标目录是否可写；标准权限下不可写且未尝试过提权时，用 `Verb=runas` 以 `--elevated-attempt` 重启自身（取消 UAC 则提示并重启旧版，不改任何文件）→ 调用 `UpdateApplier.Apply` → 成功则重启主程序，失败则提示错误并重启原版本。权限保持：原主程序标准权限但更新器为写受保护目录临时提权时，通过 `explorer.exe "<exe>"` 降权以标准权限重启；原主程序为管理员时直接以管理员启动。
+- **应用与回滚（`UpdateApplier.Apply`）**：`%TEMP%\TinyAsr.Wpf-updater\work-<guid>\{staging,backup}`。校验 zip 的 SHA-256（若提供）；逐项检查 zip 条目路径（拒绝根路径、盘符、`.` / `..`、顶层必须为 `TinyAsr.Wpf-win-x64`，限制条目数与解压总大小 300 MB），解压到 `staging`；校验必需文件 `TinyAsr.Wpf.exe` / `TinyAsr.Wpf.exe.config` / `tinyasr.dll` / `TinyAsr.Updater.exe` 与 `FileVersionInfo` 的 major.minor.build 匹配 `--version`；按相对路径备份目标已有文件到 `backup` 后 `File.Copy` 覆盖（按相对路径排序，主 exe 放最后）。任何异常按变更逆序回滚：原来存在且备份存在的复制回目标，原来不存在的删除新增文件；结果记录 `Success / RolledBack / Error / FilesReplaced / FilesAdded`。`finally` 必定删除 zip / `.part`、整个 `work-<guid>` 临时解压与备份目录，并在 temp 根为空时删除 `%TEMP%\TinyAsr.Wpf-updater`。日志追加到 `%LocalAppData%\TinyAsrWpf\update.log`（超过 256 KB 自动重置）。
+- **启动清理（`UpdateChecker.CleanupStaleArtifacts`）**：`App.OnStartup` 在拿到单实例互斥量后立即调用一次，并用 2 秒 `DispatcherTimer` 再补一次：递归删除 `%TEMP%\TinyAsr.Wpf-updater`（含更新器临时副本、未清干净的工作目录）以及 `%LocalAppData%\TinyAsrWpf\updates` 下的全部文件（必要时删除空目录）。新主程序启动时更新器进程可能仍短暂占用自身 exe，所以延迟 2 秒补清理；异常一律吞掉不影响启动。`UpdateApplier` 内也持有 `--no-relaunch` 仅用于测试/排障。
+- **安全边界**：只下载公开 release 资产到 `%LocalAppData%\TinyAsrWpf\updates`；主程序只启动同目录的 `TinyAsr.Updater.exe`（复制到临时目录后运行）；更新器只接受固定顶层目录的 zip，校验 SHA-256 / 版本后仅覆盖包内文件、不删除程序目录里的其它用户文件；`ReleaseUrl` / 资产 URL 非 GitHub https 时在解析阶段丢弃；镜像只接受 `github.com` 官方地址加前缀，不接受任意 URL。版本检查接口（`api.github.com`）本身不走镜像。离线或检查失败不影响听写功能。
+- **迁移限制**：v0.6.3 及更早版本的发布包没有 `TinyAsr.Updater.exe`，也不包含本流程代码，需要手动更新一次到 v0.6.4；之后版本可程序内自动更新。
+- **自测**：`EngineSmoke update` 覆盖版本号解析 / 比较（数值比较、同版本、旧版本、非法输入）、Release JSON 解析（含资产 `digest`）、zip / sha256 资产选择与非 https 链接过滤、官方 / 镜像候选顺序与非 GitHub 域名不套镜像；`EngineSmoke update live` 额外真实请求一次 API；`EngineSmoke update ui` 用镜像下载源构造并显示 / 关闭 `UpdateWindow` 与 `AdminPromptWindow`。`EngineSmoke updater` 在临时目录覆盖：正常替换并校验覆盖 / 新增数量、旧文件更新、用户文件保留、zip 与 `work-*` 临时目录及备份清理；目标文件被同名目录占用导致中途失败时全部回滚且清理；SHA-256 不匹配、版本不符、顶层目录错误、路径穿越均拒绝且不改动目标目录。
 
 ## 6. 配置文件
 
@@ -311,7 +322,7 @@ TinyAsr.Wpf/
   "Threads": 4,                  // 2 | 4 | 6 | 8
   "Language": "auto",            // auto 或语言代码，如 zh-Hans
   "ModelDir": "",                // 为空时使用 %LocalAppData%\TinyAsrWpf\models
-  "ModelSource": "auto",         // 下载源：auto = 官方优先失败用国内镜像；mirror = 国内镜像优先；official = 仅官方
+  "ModelSource": "auto",         // 下载源（模型、VAD 与更新包共用）：auto = 官方优先失败用国内镜像；mirror = 国内镜像优先；official = 仅官方
   "SelectedModelId": "zh.tzf"
 }
 ```
@@ -412,8 +423,8 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 1. `actions/checkout` + `actions/setup-dotnet`（.NET SDK 10.0.x）。运行器已自带 .NET Framework 4.7.2 Targeting Pack；若缺失则用 Chocolatey 安装 `netfx-4.7.2-devpack`。
 2. 校验 `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致，防止随包原生库被替换。
 3. 依次构建主工程 Debug、Release（`-p:Platform=x64`）与 `tests/EngineSmoke` Release。
-4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归）、`EngineSmoke.exe onboarding`（首次引导逻辑与配置兼容）与 `EngineSmoke.exe update`（更新检查纯逻辑），不需要模型、麦克风与网络。
-5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-v<Version>-win-x64.zip` 与同名 `.sha256`，并上传为构建产物 `TinyAsr.Wpf-win-x64`。
+4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归）、`EngineSmoke.exe onboarding`（首次引导逻辑与配置兼容）、`EngineSmoke.exe update`（更新检查与镜像候选纯逻辑）与 `EngineSmoke.exe updater`（更新替换 / 回滚 / 清理），不需要模型、麦克风与网络。
+5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-win-x64.zip` 与 `publish/TinyAsr.Wpf-win-x64.zip.sha256`（压缩包文件名与包内顶层文件夹都固定为 `TinyAsr.Wpf-win-x64`，不带版本号；版本号由发布标签与工程 `<Version>` 校验），并上传为构建产物 `TinyAsr.Wpf-win-x64`。
 
 **发布任务（release，仅 `v*` 标签）**
 1. 校验标签名与 `TinyAsr.Wpf.csproj` 的 `<Version>` 完全一致（`<Version>` 为 `0.6.0` 对应标签 `v0.6.0`），不一致则失败。
@@ -448,11 +459,11 @@ git tag v0.6.0
 git push origin v0.6.0
 ```
 
-> 标签与 `Version` 不一致时构建任务的 zip 名称仍是工程版本，发布任务会直接报错而不会发出附件名与标签不符的 Release；`CHANGELOG.md` 缺少对应小节时发布任务同样会在创建 Release 前失败。
+> 标签与 `Version` 不一致时发布任务会直接报错，不会创建 Release；`CHANGELOG.md` 缺少对应小节时发布任务同样会在创建 Release 前失败。压缩包附件名固定为 `TinyAsr.Wpf-win-x64.zip`，因此不要依赖附件名区分版本（每个 Release 独立存放自己的附件）。
 
 **发布包内容（`scripts/package-release.ps1`）**
 
-`TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`CHANGELOG.md`、`docs/USAGE.md`，全部放在 `TinyAsr.Wpf-v<Version>-win-x64/` 目录下。脚本只读取已有的 Release 构建输出，不会重新编译；本地复现：
+`TinyAsr.Wpf.exe`、`TinyAsr.Wpf.exe.config`、`tinyasr.dll`、`TinyAsr.Updater.exe`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`CHANGELOG.md`、`docs/USAGE.md`，全部放在固定的顶层目录 `TinyAsr.Wpf-win-x64/` 下；压缩包自身文件名也固定为 `TinyAsr.Wpf-win-x64.zip`（与之配套的校验文件为 `TinyAsr.Wpf-win-x64.zip.sha256`），不随版本变化，便于每次更新解压覆盖到同一个文件夹。主程序构建通过 `ProjectReference` 先编译 `TinyAsr.Updater`，并把其 `TinyAsr.Updater.exe` 复制到主程序输出目录，脚本再从主程序输出目录一起取走。脚本只读取已有的 Release 构建输出，不会重新编译（脚本保持纯 ASCII，避免 Windows PowerShell 5.1 误读无 BOM 的 UTF-8）；本地复现：
 
 ```powershell
 dotnet build src\TinyAsr.Wpf\TinyAsr.Wpf.csproj -c Release -p:Platform=x64
