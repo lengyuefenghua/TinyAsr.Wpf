@@ -24,8 +24,98 @@ namespace EngineSmoke
             if (mode == "hud") return TestHud(args.Length > 1 ? args[1] : "speak", args.Length > 2 ? int.Parse(args[2]) : 8);
             if (mode == "commit") return TestCommit();
             if (mode == "onboarding") return TestOnboarding();
+            if (mode == "update") return TestUpdate(args.Length > 1 && args[1] == "live", args.Length > 1 && args[1] == "ui");
             if (mode == "overlay") return TestOverlayLifecycle();
             return TestEngine(args.Length > 1 ? args[1] : "scripts\\tts-test.wav");
+        }
+
+        // 更新检查纯逻辑回归（不联网）：版本号解析/比较、GitHub Release JSON 解析、
+        // 更新包 zip 与 .sha256 资产选择、非 GitHub https 链接过滤。传 live 时额外真实请求一次 API。
+        private static int TestUpdate(bool live, bool ui)
+        {
+            try
+            {
+                bool verOk = UpdateChecker.NormalizeTagVersion("v0.6.2") == "0.6.2"
+                    && UpdateChecker.NormalizeTagVersion(" 0.10.0 ") == "0.10.0"
+                    && UpdateChecker.NormalizeTagVersion("bad") == ""
+                    && UpdateChecker.IsNewerVersion("v0.6.2", "0.6.1")
+                    && UpdateChecker.IsNewerVersion("0.6.10", "0.6.2")
+                    && UpdateChecker.IsNewerVersion("v0.7", "0.6.2")
+                    && !UpdateChecker.IsNewerVersion("v0.6.2", "0.6.2")
+                    && !UpdateChecker.IsNewerVersion("v0.6.1", "0.6.2")
+                    && !UpdateChecker.IsNewerVersion("garbage", "0.6.2");
+                Console.WriteLine("[update] versions=" + verOk + " current=" + UpdateChecker.CurrentVersion());
+
+                const string sample = @"{
+                  ""tag_name"": ""v0.6.3"",
+                  ""name"": ""随声听写 v0.6.3"",
+                  ""html_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.3"",
+                  ""body"": ""## [0.6.3]\r\n\r\n### 修复\r\n- 测试更新说明"",
+                  ""assets"": [
+                    { ""name"": ""TinyAsr.Wpf-v0.6.3-win-x64.zip.sha256"", ""size"": 96, ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-v0.6.3-win-x64.zip.sha256"" },
+                    { ""name"": ""TinyAsr.Wpf-v0.6.3-win-x64.zip"", ""size"": 7340032, ""browser_download_url"": ""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/download/v0.6.3/TinyAsr.Wpf-v0.6.3-win-x64.zip"" }
+                  ]
+                }";
+                var info = UpdateChecker.ParseReleaseJson(sample, "0.6.2");
+                bool parseOk = info.HasUpdate && info.LatestVersion == "0.6.3" && info.LatestTag == "v0.6.3"
+                    && info.CurrentVersion == "0.6.2"
+                    && info.ReleaseUrl == "https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.3"
+                    && info.Notes.IndexOf("测试更新说明", StringComparison.Ordinal) >= 0
+                    && info.ZipName == "TinyAsr.Wpf-v0.6.3-win-x64.zip"
+                    && info.ZipUrl.EndsWith("/TinyAsr.Wpf-v0.6.3-win-x64.zip", StringComparison.Ordinal)
+                    && info.ZipSize == 7340032
+                    && info.Sha256Url.EndsWith(".zip.sha256", StringComparison.Ordinal);
+                var same = UpdateChecker.ParseReleaseJson(sample, "0.6.3");
+                bool sameOk = !same.HasUpdate && same.LatestVersion == "0.6.3";
+                const string older = @"{""tag_name"":""v0.6.1"",""html_url"":""https://github.com/lengyuefenghua/TinyAsr.Wpf/releases/tag/v0.6.1"",""body"":"""",""assets"":[ {""name"":""TinyAsr.Wpf-v0.6.1-win-x64.zip"",""size"":1024,""browser_download_url"":""http://evil.example/TinyAsr.Wpf-v0.6.1-win-x64.zip""} ]}";
+                var oldInfo = UpdateChecker.ParseReleaseJson(older, "0.6.2");
+                bool olderOk = !oldInfo.HasUpdate && oldInfo.ZipUrl == "" && oldInfo.ReleaseUrl.StartsWith("https://github.com/", StringComparison.Ordinal);
+                Console.WriteLine("[update] parse=" + parseOk + " same=" + sameOk + " olderAndUnsafeZipFiltered=" + olderOk);
+
+                bool uiOk = true;
+                if (ui)
+                {
+                    var app = System.Windows.Application.Current ?? new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown };
+                    if (app.Resources.MergedDictionaries.Count == 0)
+                    {
+                        app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                        {
+                            Source = new Uri("pack://application:,,,/TinyAsr.Wpf;component/Themes/Styles.xaml", UriKind.Absolute)
+                        });
+                    }
+                    var w = new TinyAsr.Wpf.UpdateWindow(info);
+                    w.Show();
+                    WaitUi(300);
+                    uiOk = w.IsVisible;
+                    w.Close();
+                    WaitUi(100);
+                    uiOk = uiOk && !w.IsVisible;
+                    Console.WriteLine("[update] window shown and closed=" + uiOk);
+                }
+
+                bool ok = verOk && parseOk && sameOk && olderOk && uiOk;
+                if (live)
+                {
+                    try
+                    {
+                        var liveInfo = UpdateChecker.CheckAsync().GetAwaiter().GetResult();
+                        Console.WriteLine("[update] live latest=" + liveInfo.LatestTag + " current=" + liveInfo.CurrentVersion
+                            + " hasUpdate=" + liveInfo.HasUpdate + " zip=" + liveInfo.ZipName);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("[update] live failed: " + ex.Message);
+                        ok = false;
+                    }
+                }
+                Console.WriteLine("[update] " + (ok ? "PASS" : "FAIL"));
+                return ok ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[update] FAILED: " + ex);
+                return 2;
+            }
         }
 
         // 悬浮条生命周期回归（不依赖真实键鼠 / 真实窗口激活）：
@@ -51,6 +141,7 @@ namespace EngineSmoke
                 Func<bool> hasFinal = () => (bool)field("_hasFinal");
                 var bubbleText = (System.Windows.Controls.TextBlock)t.GetField("BubbleText", flags).GetValue(overlay);
                 var bubbleHost = (System.Windows.Controls.StackPanel)t.GetField("BubbleHost", flags).GetValue(overlay);
+                var bubble = (System.Windows.Controls.Border)t.GetField("Bubble", flags).GetValue(overlay);
                 var micBadge = (System.Windows.Controls.Border)t.GetField("MicBadge", flags).GetValue(overlay);
                 var recFill = (System.Windows.Media.Brush)t.GetField("MicRecordingFill", sflags).GetValue(null);
                 var idleFill = (System.Windows.Media.Brush)t.GetField("MicIdleFill", sflags).GetValue(null);
@@ -65,31 +156,56 @@ namespace EngineSmoke
                     && bubbleHost.Visibility == System.Windows.Visibility.Visible && bubbleText.Text == "第一句。"
                     && ReferenceEquals(micBadge.Background, recFill);
 
-                // 2) 下一句实时文本：清掉定稿状态并更新气泡
+                // 2) 下一句实时文本：显示在已定稿句子之后（换行），且不提前淡出
                 overlay.SetText("第二句正在说");
-                WaitUi(120);
-                bool nextPartial = overlay.IsVisible && active() && !hasFinal() && bubbleText.Text == "第二句正在说"
+                WaitUi(1300);
+                bool nextPartial = overlay.IsVisible && active() && !hasFinal()
+                    && bubbleText.Text == "第一句。\n第二句正在说"
+                    && ReferenceEquals(micBadge.Background, recFill)
                     && bubbleHost.Visibility == System.Windows.Visibility.Visible;
 
-                // 3) 无定稿的 Complete：约 260ms grace + 230ms 淡出后隐藏
-                overlay.Complete();
-                WaitUi(900);
-                bool noFinalHides = !overlay.IsVisible && !active();
-                Console.WriteLine("[overlay] midCommitStays=" + midStays + " nextPartial=" + nextPartial + " noFinalHides=" + noFinalHides);
+                // 3) 第二句定稿：追加为第二行；再来第三句实时文本后定稿，全部保留
+                overlay.Commit("第二句。");
+                WaitUi(120);
+                bool secondCommit = bubbleText.Text == "第一句。\n第二句。";
+                overlay.SetText("第三句正在说");
+                WaitUi(120);
+                bool thirdPartial = bubbleText.Text == "第一句。\n第二句。\n第三句正在说";
+                overlay.Commit("第三句。");
+                WaitUi(120);
+                bool thirdCommit = bubbleText.Text == "第一句。\n第二句。\n第三句。" && hasFinal() && active();
+                Console.WriteLine("[overlay] midCommitStays=" + midStays + " nextPartial=" + nextPartial + " secondCommit=" + secondCommit
+                    + " thirdPartial=" + thirdPartial + " thirdCommit=" + thirdCommit);
 
-                // 4) 正常结束：Commit 后 Complete -> 约 1.1s 停留 + 0.23s 淡出，方块变石头灰
-                overlay.Begin();
-                WaitUi(150);
-                overlay.Commit("最终句。");
+                // 4) 结束时保留全部已定稿行，方块变石头灰，停留约 1.1s + 淡出后隐藏并恢复默认高度
                 overlay.Complete();
                 WaitUi(700);
                 bool finalHolds = overlay.IsVisible && active() && ReferenceEquals(micBadge.Background, idleFill)
-                    && bubbleText.Text == "最终句。";
+                    && bubbleText.Text == "第一句。\n第二句。\n第三句。";
                 WaitUi(950);
-                bool finalHides = !overlay.IsVisible && !active();
+                bool finalHides = !overlay.IsVisible && !active() && Math.Abs(overlay.Height - 300) < 0.5;
                 Console.WriteLine("[overlay] finalHolds=" + finalHolds + " finalHides=" + finalHides);
 
-                // 5) Complete 先到（无定稿 grace 内）、最终定稿随后到 -> 改为停留约 1.1s 再淡出
+                // 5) 空实时文本不会清掉已定稿句子
+                overlay.Begin();
+                WaitUi(150);
+                overlay.Commit("保留句。");
+                overlay.SetText("临时句");
+                overlay.SetText("");
+                WaitUi(100);
+                bool emptyKeepsFinal = bubbleText.Text == "保留句。" && bubbleHost.Visibility == System.Windows.Visibility.Visible;
+                overlay.Cancel();
+                WaitUi(600);
+
+                // 6) 无定稿的 Complete：约 260ms grace + 230ms 淡出后隐藏
+                overlay.Begin();
+                WaitUi(150);
+                overlay.SetText("还没定稿");
+                overlay.Complete();
+                WaitUi(900);
+                bool noFinalHides = !overlay.IsVisible && !active();
+
+                // 7) Complete 先到（无定稿 grace 内）、最终定稿随后到 -> 改为停留约 1.1s 再淡出
                 overlay.Begin();
                 WaitUi(150);
                 overlay.Complete();
@@ -99,9 +215,54 @@ namespace EngineSmoke
                 bool lateCommitHolds = overlay.IsVisible && active() && bubbleText.Text == "迟到的定稿。";
                 WaitUi(850);
                 bool lateCommitHides = !overlay.IsVisible && !active();
-                Console.WriteLine("[overlay] lateCommitHolds=" + lateCommitHolds + " lateCommitHides=" + lateCommitHides);
+                Console.WriteLine("[overlay] emptyKeepsFinal=" + emptyKeepsFinal + " noFinalHides=" + noFinalHides
+                    + " lateCommitHolds=" + lateCommitHolds + " lateCommitHides=" + lateCommitHides);
 
-                bool ok = midStays && nextPartial && noFinalHides && finalHolds && finalHides && lateCommitHolds && lateCommitHides;
+                // 8) 长会话：所有定稿逐行累积并完整显示在窗口内；窗口向上撑高时麦克风位置保持不动
+                overlay.Begin();
+                WaitUi(200);
+                double micYBefore = overlay.Top + micBadge.TranslatePoint(new System.Windows.Point(28, 28), overlay).Y;
+                var longParts = new List<string>();
+                for (int i = 1; i <= 8; i++)
+                {
+                    overlay.SetText("第" + i + "句正在说，这是一段比较长的实时识别文字用来验证自动换行。");
+                    overlay.Commit("第" + i + "句已经定稿，这是一段比较长的句子用来验证逐句换行和全部内容都显示。");
+                    longParts.Add("第" + i + "句已经定稿，这是一段比较长的句子用来验证逐句换行和全部内容都显示。");
+                }
+                overlay.SetText("第9句正在说。");
+                longParts.Add("第9句正在说。");
+                WaitUi(250);
+                string expectedLong = string.Join("\n", longParts);
+                var bubbleTop = bubble.TranslatePoint(new System.Windows.Point(0, 0), overlay);
+                var bubbleBottom = bubble.TranslatePoint(new System.Windows.Point(0, bubble.ActualHeight), overlay);
+                double micYAfter = overlay.Top + micBadge.TranslatePoint(new System.Windows.Point(28, 28), overlay).Y;
+                bool longOk = bubbleText.Text == expectedLong
+                    && overlay.Width == 740 && overlay.Height > 300
+                    && bubbleTop.Y >= -0.5 && bubbleBottom.Y <= overlay.ActualHeight + 0.5
+                    && Math.Abs(micYAfter - micYBefore) < 3.0
+                    && bubbleText.TextTrimming == System.Windows.TextTrimming.None
+                    && double.IsInfinity(bubbleText.MaxHeight);
+                bool micInside = micBadge.TranslatePoint(new System.Windows.Point(0, 0), overlay).Y + micBadge.ActualHeight <= overlay.ActualHeight + 0.5;
+                Console.WriteLine("[overlay] longContent=" + longOk + " height=" + overlay.Height + " bubbleTop=" + bubbleTop.Y.ToString("0.0")
+                    + " bubbleBottom=" + bubbleBottom.Y.ToString("0.0") + " micDelta=" + (micYAfter - micYBefore).ToString("0.0") + " micInside=" + micInside);
+                // 最后一句定稿、松开/结束：全部内容保留到淡出
+                overlay.Commit("第9句。");
+                overlay.Release();
+                overlay.Complete();
+                WaitUi(700);
+                string expectedFinalLong = string.Join("\n", longParts.GetRange(0, longParts.Count - 1)) + "\n第9句。";
+                var bubbleTopFinal = bubble.TranslatePoint(new System.Windows.Point(0, 0), overlay);
+                var bubbleBottomFinal = bubble.TranslatePoint(new System.Windows.Point(0, bubble.ActualHeight), overlay);
+                bool longHolds = overlay.IsVisible && bubbleText.Text == expectedFinalLong
+                    && bubbleTopFinal.Y >= -0.5 && bubbleBottomFinal.Y <= overlay.ActualHeight + 0.5;
+                overlay.Cancel();
+                WaitUi(600);
+                bool longHides = !overlay.IsVisible && Math.Abs(overlay.Height - 300) < 0.5;
+                Console.WriteLine("[overlay] longHolds=" + longHolds + " longHides=" + longHides);
+
+                bool ok = midStays && nextPartial && secondCommit && thirdPartial && thirdCommit
+                    && finalHolds && finalHides && emptyKeepsFinal && noFinalHides && lateCommitHolds && lateCommitHides
+                    && longOk && micInside && longHolds && longHides;
                 Console.WriteLine("[overlay] " + (ok ? "PASS" : "FAIL"));
                 overlay.Close();
                 return ok ? 0 : 3;

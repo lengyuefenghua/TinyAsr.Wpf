@@ -19,6 +19,7 @@ namespace TinyAsr.Wpf.Services
 
         public event Action ShowRequested;
         public event Action ToggleRequested;
+        public event Action CheckUpdateRequested;
         public event Action ExitRequested;
 
         public TrayService()
@@ -29,10 +30,13 @@ namespace TinyAsr.Wpf.Services
             show.Click += (s, e) => Raise(ShowRequested);
             _toggleItem = new ToolStripMenuItem("开始 / 停止听写");
             _toggleItem.Click += (s, e) => Raise(ToggleRequested);
+            var checkUpdate = new ToolStripMenuItem("检查更新");
+            checkUpdate.Click += (s, e) => Raise(CheckUpdateRequested);
             var exit = new ToolStripMenuItem("退出");
             exit.Click += (s, e) => Raise(ExitRequested);
             _menu.Items.Add(show);
             _menu.Items.Add(_toggleItem);
+            _menu.Items.Add(checkUpdate);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exit);
 

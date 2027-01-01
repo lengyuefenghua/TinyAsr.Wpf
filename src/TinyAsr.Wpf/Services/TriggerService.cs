@@ -33,6 +33,8 @@ namespace TinyAsr.Wpf.Services
     ///   直到调用 CancelCapture() 为止；用于设置页“按下新按键…”。
     ///
     /// 规则：Esc 在录音中按下 → 取消（并吞掉）。
+    /// 鼠标触发键（自定义侧键 / 中键）按住期间允许左键点击：可以把光标点进目标编辑框再继续说，
+    /// 不会被当作组合键取消；其它键盘按键、右键 / 其它鼠标键仍取消。
     /// 注意：被钩子吞掉的触发键不会更新 GetAsyncKeyState（系统收不到该键），
     /// 所以松开判定完全依赖钩子事件，并用 _triggerHeld 区分“自动重复”和“新一次按下”。
     /// </summary>
@@ -670,13 +672,17 @@ namespace TinyAsr.Wpf.Services
             return (Win32.GetAsyncKeyState(vk) & 0x8000) != 0;
         }
 
-        /// <summary>是否有鼠标按键处于按下状态；excludeVk 为当前自定义鼠标触发键时不计入（否则会被误判为“按了其它鼠标键”而取消）。</summary>
-        private static bool MousePressed(int excludeVk)
+        /// <summary>
+        /// 是否有鼠标按键处于按下状态；excludeVk 为当前自定义鼠标触发键时不计入（否则会被误判为“按了其它鼠标键”而取消）。
+        /// ignoreLeft 为真时忽略左键：鼠标触发键按住期间左键点击只是移动光标 / 聚焦编辑框，不算组合键。
+        /// </summary>
+        private static bool MousePressed(int excludeVk, bool ignoreLeft = false)
         {
             for (int vk = 0x01; vk <= 0x06; vk++)
             {
                 if (vk == excludeVk) continue;
                 if (vk == 0x03) continue; // 0x03 无对应鼠标键
+                if (ignoreLeft && vk == 0x01) continue; // VK_LBUTTON
                 if (IsDown(vk)) return true;
             }
             return false;
@@ -686,8 +692,9 @@ namespace TinyAsr.Wpf.Services
         {
             string trig = _trigger;
             int trigVk = VkFor(trig);
-            int excludeMouseVk = (trig == "custom" && IsMouseKey(trigVk)) ? trigVk : 0;
-            bool otherMouseDown = MousePressed(excludeMouseVk);
+            bool mouseTrigger = trig == "custom" && IsMouseKey(trigVk);
+            int excludeMouseVk = mouseTrigger ? trigVk : 0;
+            bool otherMouseDown = MousePressed(excludeMouseVk, mouseTrigger);
 
             // 切换触发键（含自定义键码变化）时重置状态机
             if (_phase != Phase.Idle && (_activeTrigger != trig || _activeVk != VkFor(trig)))

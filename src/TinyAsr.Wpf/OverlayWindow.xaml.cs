@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
@@ -31,6 +32,7 @@ namespace TinyAsr.Wpf
         private const double FinalHoldMs = 1100;
         private const double NoFinalGraceMs = 260; // 没收到定稿时稍等片刻，避免和 Commit 的调度擦肩而过
         private const double TopmostReassertMs = 400; // 显示期间低频重新置顶，防止被别的置顶窗口盖住
+        private const double DefaultHeight = 300; // 默认透明画布高度；内容超出时向上撑高，麦克风仍贴底
         private const double SpeechThresholdMin = 0.002; // 极安静设备的门限（RMS）
         private const double SpeechBoostMs = 550;        // 收到实时文字后强制点亮声纹的时间
 
@@ -60,6 +62,8 @@ namespace TinyAsr.Wpf
         private double _noiseFloor = 0.003;
         private double _speakBoostUntil = -1;
         private string _lastText = "";
+        private readonly List<string> _finalLines = new List<string>(); // 本次按下到抬起期间已定稿的句子（一句一行）
+        private string _partialText = "";                                // 当前未定稿的实时文本（显示在所有定稿行之后）
         private IntPtr _hwnd;
         private IntPtr _lastForeground;
 
@@ -105,12 +109,15 @@ namespace TinyAsr.Wpf
             _fadeStart = -1;
             _autoFadeAt = -1;
             _lastText = "";
+            _finalLines.Clear();
+            _partialText = "";
             _smoothedLevel = 0;
             _noiseFloor = 0.003;
             _speakBoostUntil = -1;
             _phase = 0;
             BubbleText.Text = "";
             BubbleHost.Visibility = Visibility.Collapsed;
+            Height = DefaultHeight;
             HideArcs();
             SetRecordingLook(true);
             MicScale.ScaleX = MicScale.ScaleY = 1.0;
@@ -129,7 +136,10 @@ namespace TinyAsr.Wpf
             if (!_timer.IsEnabled) _timer.Start();
         }
 
-        /// <summary>实时识别文本（partial）；空字符串时收起文字气泡（已定稿的句子保留到下一句或会话结束）。</summary>
+        /// <summary>
+        /// 实时识别文本（partial）：显示在所有已定稿行之后（定稿换行，当前句跟在下一行）。
+        /// 空字符串只清掉当前未定稿行；已定稿的句子保留到会话结束。
+        /// </summary>
         public void SetText(string text)
         {
             if (!_active) return;
@@ -137,26 +147,23 @@ namespace TinyAsr.Wpf
             if (text.Length == 0)
             {
                 _speakBoostUntil = -1;
-                if (_hasFinal) return;
-                if (BubbleHost.Visibility != Visibility.Collapsed)
-                {
-                    BubbleHost.Visibility = Visibility.Collapsed;
-                    _lastText = "";
-                }
+                if (_completed || _fadeStart >= 0) return;
+                if (_partialText.Length == 0) return;
+                _partialText = "";
+                RenderBubble();
                 return;
             }
             if (_completed || _fadeStart >= 0) return; // 会话结束流程开始后不再接受实时文本
             _hasFinal = false;
             // 引擎能出实时文字就说明检测到了说话：同时点亮声纹，避免小音量时完全没动画
             _speakBoostUntil = _clock.Elapsed.TotalMilliseconds + SpeechBoostMs;
-            if (text == _lastText && BubbleHost.Visibility == Visibility.Visible) return;
-            _lastText = text;
-            BubbleText.Text = text;
-            if (BubbleHost.Visibility != Visibility.Visible) BubbleHost.Visibility = Visibility.Visible;
+            if (text == _partialText && BubbleHost.Visibility == Visibility.Visible) return;
+            _partialText = text;
+            RenderBubble();
         }
 
         /// <summary>
-        /// 收到一句定稿（长按中途分句也会触发）：只更新气泡为定稿文字；
+        /// 收到一句定稿（长按中途分句也会触发）：追加到气泡（一句一行），清掉当前实时行；
         /// 方块保持录音色，不启动淡出。会话结束由 Complete() 负责。
         /// </summary>
         public void Commit(string text)
@@ -168,14 +175,80 @@ namespace TinyAsr.Wpf
             text = (text ?? "").Trim();
             if (text.Length > 0)
             {
-                _lastText = text;
-                BubbleText.Text = text;
-                BubbleHost.Visibility = Visibility.Visible;
+                _finalLines.Add(text);
+                _partialText = "";
+                RenderBubble();
             }
             if (_completed)
             {
                 // Complete 先到（无定稿 grace 期间才收到最终定稿）：改为停留后淡出
                 _autoFadeAt = _clock.Elapsed.TotalMilliseconds + FinalHoldMs;
+            }
+        }
+
+        // ---------------- 气泡文本：本次按下到抬起的全部内容（定稿逐行累积） ----------------
+
+        private string ComposeBubbleText()
+        {
+            if (_finalLines.Count == 0) return _partialText;
+            string head = string.Join("\n", _finalLines);
+            return _partialText.Length > 0 ? head + "\n" + _partialText : head;
+        }
+
+        private void RenderBubble()
+        {
+            string text = ComposeBubbleText();
+            if (text.Length == 0)
+            {
+                _lastText = "";
+                if (BubbleText.Text.Length > 0) BubbleText.Text = "";
+                if (BubbleHost.Visibility != Visibility.Collapsed) BubbleHost.Visibility = Visibility.Collapsed;
+                FitWindowHeight();
+                return;
+            }
+            if (text != _lastText)
+            {
+                _lastText = text;
+                BubbleText.Text = text;
+            }
+            if (BubbleHost.Visibility != Visibility.Visible) BubbleHost.Visibility = Visibility.Visible;
+            FitWindowHeight();
+        }
+
+        /// <summary>
+        /// 气泡行数增加时把窗口向上撑高（麦克风固定在底部不动）；内容减少时收回默认 300 高度。
+        /// 上限为当前前台窗口所在屏幕的工作区高度，极端长文本超出时仍以底部最新内容为准。
+        /// </summary>
+        private void FitWindowHeight()
+        {
+            double needed = DefaultHeight;
+            if (BubbleHost.Visibility == Visibility.Visible)
+            {
+                // 先让当前文本完成布局：气泡底部对齐麦克风上方，行数多时 BubbleHost 会向上溢出窗口，
+                // ActualHeight 仍是完整内容高度（不会被窗口高度裁掉）。
+                UpdateLayout();
+                needed = RootPanel.Margin.Top + RootPanel.Margin.Bottom + MicHost.Height
+                    + BubbleHost.ActualHeight + BubbleHost.Margin.Bottom + 1;
+            }
+            double maxHeight = 0;
+            try
+            {
+                var source = PresentationSource.FromVisual(this);
+                double dpiY = 1.0;
+                if (source != null && source.CompositionTarget != null && source.CompositionTarget.TransformToDevice.M22 > 0)
+                    dpiY = source.CompositionTarget.TransformToDevice.M22;
+                IntPtr fg = Win32.GetForegroundWindow();
+                var screen = fg != IntPtr.Zero ? System.Windows.Forms.Screen.FromHandle(fg) : System.Windows.Forms.Screen.PrimaryScreen;
+                if (screen != null) maxHeight = screen.WorkingArea.Height / dpiY - 24;
+            }
+            catch { }
+            if (maxHeight < DefaultHeight) maxHeight = DefaultHeight;
+            double target = Math.Max(DefaultHeight, Math.Min(needed, maxHeight));
+            if (Math.Abs(Height - target) > 0.5)
+            {
+                Height = target;
+                UpdateLayout();
+                Reposition();
             }
         }
 
@@ -403,6 +476,12 @@ namespace TinyAsr.Wpf
             _lastTopmostAssertAt = -1;
             _smoothedLevel = 0;
             _speakBoostUntil = -1;
+            _lastText = "";
+            _finalLines.Clear();
+            _partialText = "";
+            BubbleText.Text = "";
+            BubbleHost.Visibility = Visibility.Collapsed;
+            Height = DefaultHeight;
             RootPanel.Opacity = 0;
             HideArcs();
             SetRecordingLook(false);

@@ -11,8 +11,8 @@
     <Grid x:Name="RootPanel" IsHitTestVisible="False" Margin="34,22,34,16">
         <StackPanel HorizontalAlignment="Center" VerticalAlignment="Bottom">
             <!-- 上方：识别文字气泡（没有文字时折叠，只剩麦克风）。
-                 窗口本身是固定大小的透明画布，麦克风始终贴底；负的下边距让气泡尾尖叠进声纹留白区，
-                 停在圆标顶上方约 12px；多行时气泡向上撑高，窗口不改变大小也不移动。 -->
+                 宽度固定 740，麦克风始终贴底；负的下边距让气泡尾尖叠进声纹留白区，停在圆标顶上方约 12px。
+                 本次按下到抬起期间的全部内容都显示在气泡里（定稿逐句换行），超出默认画布高度时由代码把窗口向上撑高，麦克风位置不动。 -->
             <StackPanel x:Name="BubbleHost" Visibility="Collapsed" HorizontalAlignment="Center"
                         Panel.ZIndex="1" Margin="0,0,0,-28">
                 <!-- MC 聊天框：深色半透明底 + 黑色描边 + 硬阴影 + 像素阶梯尾巴 -->
@@ -23,7 +23,7 @@
                     </Border.Effect>
                     <TextBlock x:Name="BubbleText" FontFamily="{StaticResource Font.Mono}" FontSize="22" FontWeight="Bold" Foreground="#FFFFFFFF" TextWrapping="Wrap"
                                LineHeight="30" LineStackingStrategy="BlockLineHeight"
-                               MaxWidth="640" MaxHeight="60" TextTrimming="CharacterEllipsis">
+                               MaxWidth="640">
                         <TextBlock.Effect>
                             <DropShadowEffect BlurRadius="0" ShadowDepth="2" Direction="270" Opacity="0.9" Color="#FF000000"/>
                         </TextBlock.Effect>

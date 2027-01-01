@@ -26,10 +26,14 @@ namespace TinyAsr.Wpf
         private readonly AudioCapture _mic;
         private readonly TrayService _tray;
         private OverlayWindow _overlay;
+        private UpdateWindow _updateWindow;
+        private UpdateInfo _availableUpdate;
+        private bool _checkingUpdate;
 
         private readonly DispatcherTimer _toastTimer;
         private readonly DispatcherTimer _pollTimer;
         private readonly DispatcherTimer _meterTimer;
+        private readonly DispatcherTimer _updateTimer;
         private readonly Random _rng = new Random();
 
         private bool _uiReady;
@@ -78,6 +82,7 @@ namespace TinyAsr.Wpf
             _mic.FrameReady += Mic_FrameReady;
             _tray.ShowRequested += () => Dispatcher.BeginInvoke(new Action(ShowMainWindow));
             _tray.ToggleRequested += () => Dispatcher.BeginInvoke(new Action(ToggleDictationFromTray));
+            _tray.CheckUpdateRequested += () => Dispatcher.BeginInvoke(new Action(() => CheckForUpdates(true)));
             _tray.ExitRequested += () => Dispatcher.BeginInvoke(new Action(ExitApplication));
 
             _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.8) };
@@ -91,6 +96,10 @@ namespace TinyAsr.Wpf
 
             _meterTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(70) };
             _meterTimer.Tick += (s, e) => UpdateMeter();
+
+            // 启动后延迟几秒自动检查一次更新；只查版本，不打断启动流程
+            _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _updateTimer.Tick += (s, e) => { _updateTimer.Stop(); CheckForUpdates(false); };
 
             InitMeter();
 
@@ -179,6 +188,7 @@ namespace TinyAsr.Wpf
             LoadCurrentModel();
             UpdateRuntimeUi();
             EvaluateOnboardingOnStartup();
+            _updateTimer.Start();
         }
 
         private void MainWindow_Closing(object sender, CancelEventArgs e)
@@ -213,6 +223,16 @@ namespace TinyAsr.Wpf
             try { _toastTimer.Stop(); } catch { }
             try { _pollTimer.Stop(); } catch { }
             try { _meterTimer.Stop(); } catch { }
+            try { _updateTimer.Stop(); } catch { }
+            try
+            {
+                if (_updateWindow != null)
+                {
+                    _updateWindow.Close();
+                    _updateWindow = null;
+                }
+            }
+            catch { }
             foreach (var cts in _downloadCts.Values) { try { cts.Cancel(); } catch { } }
             if (_vadCts != null) { try { _vadCts.Cancel(); } catch { } }
             if (_setupCts != null) { try { _setupCts.Cancel(); } catch { } }
@@ -775,27 +795,177 @@ namespace TinyAsr.Wpf
             if (ElevationHintPanel != null) ElevationHintPanel.Visibility = admin ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        private void SetStartup_Changed(object sender, RoutedEventArgs e)
+        /// <summary>应用「开机自动启动」开关（设置页与首次引导共用）；失败时返回 false 并给出提示。</summary>
+        private bool TryApplyAutoStartChoice(bool want, bool showToast)
         {
-            if (!_uiReady || _applying) return;
-            bool want = SetAutoStartSwitch.IsChecked == true;
             bool usedTask;
             string err;
             bool ok = StartupService.ApplyAutoStart(want, _settings.RunAsAdmin, out usedTask, out err);
             if (!ok)
             {
-                _applying = true;
-                SetAutoStartSwitch.IsChecked = !want;
-                _applying = false;
-                ShowToast(string.IsNullOrEmpty(err) ? "设置开机自动启动失败" : err);
-                return;
+                if (showToast) ShowToast(string.IsNullOrEmpty(err) ? "设置开机自动启动失败" : err);
+                return false;
             }
             _settings.AutoStart = want;
             _settings.Save();
-            if (!want) ShowToast("已关闭开机自动启动");
-            else if (usedTask) ShowToast("已开启开机自动启动（管理员登录任务，登录时免 UAC）");
-            else if (_settings.RunAsAdmin) ShowToast("已开启开机自动启动（登录时可能弹出 UAC；以管理员身份运行后会切换为免 UAC 任务）");
-            else ShowToast("已开启开机自动启动");
+            if (showToast)
+            {
+                if (!want) ShowToast("已关闭开机自动启动");
+                else if (usedTask) ShowToast("已开启开机自动启动（管理员登录任务，登录时免 UAC）");
+                else if (_settings.RunAsAdmin) ShowToast("已开启开机自动启动（登录时可能弹出 UAC；以管理员身份运行后会切换为免 UAC 任务）");
+                else ShowToast("已开启开机自动启动");
+            }
+            return true;
+        }
+
+        private void SetStartup_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            bool want = SetAutoStartSwitch.IsChecked == true;
+            if (!TryApplyAutoStartChoice(want, true))
+            {
+                _applying = true;
+                SetAutoStartSwitch.IsChecked = !want;
+                _applying = false;
+            }
+        }
+
+        // ==================== 软件更新（设置页「关于」+ 托盘菜单 + 启动自动检查） ====================
+
+        private void BtnCheckUpdate_Click(object sender, RoutedEventArgs e)
+        {
+            if (_availableUpdate != null && _availableUpdate.HasUpdate)
+            {
+                ShowUpdateWindow(_availableUpdate);
+                return;
+            }
+            CheckForUpdates(true);
+        }
+
+        private void SetUpdateStatus(string text)
+        {
+            if (UpdateStatusText != null) UpdateStatusText.Text = text ?? "";
+        }
+
+        /// <summary>主窗口当前是否正常显示在屏幕上（隐藏到托盘或最小化时用托盘气泡反馈）。</summary>
+        private bool MainWindowOnScreen
+        {
+            get { return IsVisible && WindowState != WindowState.Minimized; }
+        }
+
+        private async void CheckForUpdates(bool manual)
+        {
+            if (_checkingUpdate)
+            {
+                if (manual) ShowToast("正在检查更新…");
+                return;
+            }
+            _checkingUpdate = true;
+            if (manual)
+            {
+                if (BtnCheckUpdate != null)
+                {
+                    BtnCheckUpdate.IsEnabled = false;
+                    BtnCheckUpdate.Content = "检查中…";
+                }
+                SetUpdateStatus("正在检查更新…");
+                if (MainWindowOnScreen) ShowToast("正在检查更新…");
+                else _tray.ShowBalloon("随声听写", "正在检查更新…");
+            }
+            try
+            {
+                UpdateInfo info = await UpdateChecker.CheckAsync();
+                _availableUpdate = info;
+                if (info.HasUpdate)
+                {
+                    string tag = string.IsNullOrEmpty(info.LatestTag) ? "v" + info.LatestVersion : info.LatestTag;
+                    SetUpdateStatus("发现新版本 " + tag + "（当前 " + info.CurrentVersion + "）");
+                    if (manual)
+                    {
+                        ShowUpdateWindow(info);
+                    }
+                    else if (!IsOnboardingVisible && !_recordingUi && !_setupDownloading && _engineState != EngineState.Loading)
+                    {
+                        // 自动检查：主窗口空闲可见时弹出更新说明；隐藏在托盘时只弹托盘气泡；
+                        // 正在引导 / 听写 / 下载时不打断，只更新「关于」里的状态
+                        if (MainWindowOnScreen) ShowUpdateWindow(info);
+                        else
+                        {
+                            _tray.ShowBalloon("随声听写 · 发现新版本",
+                                "新版本 " + tag + " 已发布；右键托盘图标点「检查更新」查看更新说明。");
+                        }
+                    }
+                }
+                else
+                {
+                    string msg = "当前已是最新版本（" + info.CurrentVersion + "）";
+                    SetUpdateStatus(msg);
+                    if (manual)
+                    {
+                        if (MainWindowOnScreen) ShowToast(msg);
+                        else _tray.ShowBalloon("随声听写", msg);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                string msg = "检查更新失败：" + FriendlyUpdateError(ex);
+                SetUpdateStatus(msg);
+                if (manual)
+                {
+                    if (MainWindowOnScreen) ShowToast(msg);
+                    else _tray.ShowBalloon("随声听写", msg);
+                }
+            }
+            finally
+            {
+                _checkingUpdate = false;
+                if (BtnCheckUpdate != null)
+                {
+                    BtnCheckUpdate.IsEnabled = true;
+                    BtnCheckUpdate.Content = (_availableUpdate != null && _availableUpdate.HasUpdate) ? "查看更新" : "检查更新";
+                }
+            }
+        }
+
+        private static string FriendlyUpdateError(Exception ex)
+        {
+            while (ex is AggregateException && ex.InnerException != null) ex = ex.InnerException;
+            string m = ex != null ? ex.Message : "";
+            if (string.IsNullOrWhiteSpace(m)) m = "未知错误";
+            return m;
+        }
+
+        private void ShowUpdateWindow(UpdateInfo info)
+        {
+            try
+            {
+                if (_updateWindow != null)
+                {
+                    _updateWindow.Close();
+                    _updateWindow = null;
+                }
+                var w = new UpdateWindow(info);
+                if (MainWindowOnScreen)
+                {
+                    w.Owner = this;
+                    w.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+                    w.ShowInTaskbar = false;
+                }
+                else
+                {
+                    w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+                    w.ShowInTaskbar = true;
+                }
+                _updateWindow = w;
+                w.Closed += (s, e) => { if (ReferenceEquals(_updateWindow, w)) _updateWindow = null; };
+                w.Show();
+                w.Activate();
+            }
+            catch (Exception ex)
+            {
+                ShowToast("无法打开更新窗口：" + ex.Message);
+            }
         }
 
         private void SetAdmin_Changed(object sender, RoutedEventArgs e)

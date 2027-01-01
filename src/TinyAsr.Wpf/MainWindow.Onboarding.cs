@@ -153,6 +153,14 @@ namespace TinyAsr.Wpf
             _onboardingStep = 1;
             _trigger.Reset();
             RefreshOnboardingModelCombo();
+            // 第 3 步的「开机自动启动」：首次引导默认勾选；老用户重新打开向导时沿用当前设置
+            if (WizardAutoStartSwitch != null)
+            {
+                bool prevApply = _applying;
+                _applying = true;
+                try { WizardAutoStartSwitch.IsChecked = _settings.AutoStart || !_settings.OnboardingDone; }
+                finally { _applying = prevApply; }
+            }
             OnboardingOverlay.Visibility = Visibility.Visible;
             UpdateOnboardingUi();
             UpdateSetupGuideCard();
@@ -172,6 +180,16 @@ namespace TinyAsr.Wpf
             if (OnboardingOverlay == null || OnboardingOverlay.Visibility != Visibility.Visible) return;
             StopTriggerCaptureSilently();
             if (_setupDownloading && _setupOrigin == "wizard") CancelSetupDownload();
+            // 走到第 3 步并保持默认勾选时，在关闭向导前真正写入开机自启动
+            if (_onboardingStep >= 3 && WizardAutoStartSwitch != null
+                && WizardAutoStartSwitch.IsChecked == true && !_settings.AutoStart)
+            {
+                TryApplyAutoStartChoice(true, true);
+                bool prevApply = _applying;
+                _applying = true;
+                try { if (SetAutoStartSwitch != null) SetAutoStartSwitch.IsChecked = _settings.AutoStart; }
+                finally { _applying = prevApply; }
+            }
             OnboardingOverlay.Visibility = Visibility.Collapsed;
             _trigger.Reset();
             if (markDone)
@@ -475,6 +493,24 @@ namespace TinyAsr.Wpf
             _settings.InjectMethod = method;
             SyncInjectRadios(method);
             SaveSettings();
+        }
+
+        private void WizardAutoStart_Changed(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            bool want = WizardAutoStartSwitch != null && WizardAutoStartSwitch.IsChecked == true;
+            if (!TryApplyAutoStartChoice(want, true))
+            {
+                bool prevApply = _applying;
+                _applying = true;
+                try { if (WizardAutoStartSwitch != null) WizardAutoStartSwitch.IsChecked = !want; }
+                finally { _applying = prevApply; }
+                return;
+            }
+            bool prev = _applying;
+            _applying = true;
+            try { if (SetAutoStartSwitch != null) SetAutoStartSwitch.IsChecked = want; }
+            finally { _applying = prev; }
         }
 
         // ==================== 下载：向导与听写页引导卡片共用 ====================

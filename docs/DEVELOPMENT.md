@@ -61,6 +61,7 @@ TinyAsr.Wpf/
 │  ├─ MainWindow.Models.cs        声库：模型列表、下载/校验/加载、VAD 管理
 │  ├─ MainWindow.Onboarding.cs    首次使用引导向导、听写页未就绪引导卡片、环境下载编排
 │  ├─ OverlayWindow.xaml(.cs)     悬浮识别条：红石/石头方块、方头声纹、像素聊天气泡
+│  ├─ UpdateWindow.xaml(.cs)      检查更新弹窗：更新说明、打开发布页、下载更新包
 │  ├─ Models/
 │  │  ├─ AppSettings.cs           用户设置读写（%AppData%\TinyAsrWpf\settings.json）
 │  │  ├─ OnboardingPolicy.cs      首次引导的纯逻辑判断（是否需要准备环境 / 弹向导 / 自动标记）
@@ -72,7 +73,8 @@ TinyAsr.Wpf/
 │  │  ├─ AudioCapture.cs          winmm waveIn 录音（16 kHz / 单声道 / 16-bit / 640 样本帧）
 │  │  ├─ AsrEngine.cs             tinyasr 会话封装（后台单线程）
 │  │  ├─ TextInjector.cs          剪贴板粘贴 / Unicode 逐字 / 仅复制
-│  │  ├─ TrayService.cs           托盘图标与右键菜单（NotifyIcon）
+│  │  ├─ TrayService.cs           托盘图标与右键菜单（NotifyIcon：显示 / 听写 / 检查更新 / 退出）
+│  │  ├─ UpdateChecker.cs         GitHub Releases 最新版本检查、更新 zip 下载与 SHA-256 校验
 │  │  └─ StartupService.cs        管理员检测、开机自启（登录任务 / HKCU Run 启动项）
 │  ├─ Native/
 │  │  ├─ TinyAsrNative.cs         tinyasr.dll P/Invoke 封装
@@ -81,7 +83,7 @@ TinyAsr.Wpf/
 │  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
 │  ├─ app.manifest                DPI 感知（PerMonitorV2）等
 │  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64；ApplicationIcon 指向 Assets\app.ico）
-├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / overlay / hud / mic）
+├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / update / overlay / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
 │  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
@@ -127,8 +129,8 @@ TinyAsr.Wpf/
   - 包含实词的词元（“金额”“好啊”）核心含非语气字，不会被误删。开关对应 `AppSettings.FilterFillers` → `AsrEngine.FilterFillers`，修改立即生效。
 - **松开即 `finish`**：`EndSession(cancel=false)` 总是调用 `tinyasr_session_finish` 冻结最后一句并收尾；`cancel=true` 时直接释放会话、不产生任何输出。
 - **事件映射**：
-  - `commit` → `CommitReceived(words)`：已定稿文本，主窗口切入记录并注入目标窗口；
-  - `partial`（`open` + `tail`）→ `PartialReceived(text)`：实时替换主窗口副标题与悬浮条气泡；
+  - `commit` → `CommitReceived(words)`：已定稿文本，主窗口切入记录并注入目标窗口，同时作为独立一行追加到悬浮条气泡；
+  - `partial`（`open` + `tail`）→ `PartialReceived(text)`：实时替换主窗口副标题，并显示在悬浮条气泡里所有已定稿行之后；
   - `replace` 仅在加载 tinypar 段落模型时出现，本程序未加载，忽略；
   - `eou` 由引擎内部使用，不直接暴露。
 
@@ -139,11 +141,11 @@ TinyAsr.Wpf/
 - 使用 `WH_KEYBOARD_LL` 低级钩子监听全局按键。
 - 触发键：四个预设（右 Ctrl `rctrl`、右 Alt `ralt`、菜单键 `VK_APPS` `menu`、空格长按 `space`）+ 自定义按键 `custom`。
 - 自定义按键：`TriggerService.CustomVk`（虚拟键码）与 `Trigger == "custom"`；`IsCustomKeyAllowed(vk)` 只接受非字符键盘键与鼠标键：F1–F24（0x70–0x87）、Insert、Home、End、PageUp、PageDown、Pause、ScrollLock、CapsLock、左 Ctrl、左 Alt、左 Shift、右 Shift，以及鼠标中键 `VK_MBUTTON = 0x04`、侧键 1 `VK_XBUTTON1 = 0x05`（后退）、侧键 2 `VK_XBUTTON2 = 0x06`（前进）（Esc、空格、回车、字符键、鼠标左/右键不允许，避免占用正常输入）。按住开始、松开结束，钩子同样吞掉该键的 down/up/自动重复；`VkFor` / `Tick` 同时比较触发模式和键码，切换自定义键时重置状态机。显示名由 `KeyDisplayName(vk)` 生成（如 `F8`、`PageDown`、`左 Ctrl`、`鼠标侧键 后退`、`鼠标侧键 前进`、`鼠标中键`）。
-- 鼠标键：与键盘钩子同一钩子线程安装 `WH_MOUSE_LL`（`HookProcMouse`）：`WM_XBUTTONDOWN/UP` 按 `mouseData` 高字区分 XBUTTON1/2（映射到 0x05/0x06），`WM_MBUTTONDOWN/UP` 映射到 0x04；仅当 `Trigger == "custom"` 且 `CustomVk` 等于该鼠标键时吞掉事件并转发给状态机，其余鼠标事件原样放行（未设为触发键时浏览器后退/前进、中键自动滚动均不受影响）。按住鼠标触发键期间点击左/右/中键会由 `MousePressed()`（`GetAsyncKeyState` 0x01–0x06）判定为组合操作取消；按键盘键由 `HandleKey` 的 `CancelByChord` 取消。钩子线程退出时同时 `UnhookWindowsHookEx` 两个钩子；鼠标钩子安装失败不影响键盘触发。
+- 鼠标键：与键盘钩子同一钩子线程安装 `WH_MOUSE_LL`（`HookProcMouse`）：`WM_XBUTTONDOWN/UP` 按 `mouseData` 高字区分 XBUTTON1/2（映射到 0x05/0x06），`WM_MBUTTONDOWN/UP` 映射到 0x04；仅当 `Trigger == "custom"` 且 `CustomVk` 等于该鼠标键时吞掉事件并转发给状态机，其余鼠标事件原样放行（未设为触发键时浏览器后退/前进、中键自动滚动均不受影响）。按住鼠标触发键期间**左键点击被忽略（不取消）**，方便把光标点进目标编辑框；右键 / 其它鼠标键由 `MousePressed(excludeVk, ignoreLeft)`（`GetAsyncKeyState` 0x01–0x06）判定为组合操作取消；按键盘键由 `HandleKey` 的 `CancelByChord` 取消。键盘触发键（右 Ctrl / 右 Alt / 菜单键 / 空格）按住期间点击任何鼠标键仍会取消。钩子线程退出时同时 `UnhookWindowsHookEx` 两个钩子；鼠标钩子安装失败不影响键盘触发。
 - 按键捕获：`BeginCapture()` 后键盘钩子吞掉所有按键，鼠标钩子只吞掉侧键/中键（左/右键与滚轮保持正常，仍可点击界面按钮或再点按钮取消），把 keydown 的虚拟键码写入 `_captureVk`，管理线程通过 `KeyCaptured` 事件发给 UI（Esc = `VK_ESCAPE`，由 UI 判定取消）；捕获保持到调用 `CancelCapture()` 为止，期间不处理正常触发事件。设置页「设置按键… / 按下新按键…」→ `BeginTriggerCapture` / `OnTriggerKeyCaptured` / `CancelTriggerCapture` 管理 `_capturingTrigger` 状态：按 Esc 取消并恢复原单选项；按不支持的键只提示、继续等待；按允许的键盘键或鼠标键写入 `CustomTriggerVk` 并立即生效。
 - 触发键在按住期间被钩子**吞掉**，不会传给目标窗口。被吞掉的键不会更新 `GetAsyncKeyState`，所以按住状态完全由钩子的 down/up 事件维护（`_triggerHeld`），并用 `_lastTriggerDownTick` 区分系统自动重复与新一次按下。
 - 长按空格：短按会重新注入一个空格；超过阈值（默认 350 ms）则开始听写，松开结束；期间的重复按键被吞掉。
-- 组合键取消：按住触发键期间检测到其他键按下或鼠标点击（通过钩子与鼠标按键状态）则取消本次听写。
+- 组合键取消：按住触发键期间检测到其他键按下或鼠标点击（通过钩子与鼠标按键状态）则取消本次听写；例外：自定义鼠标触发键按住期间左键点击不取消（用于聚焦编辑框 / 放置光标）。
 - 默认忽略带 `LLKHF_INJECTED` 标记的注入事件，避免本程序自己的 `SendInput` 触发误判。
 - 自动化测试时可在启动前设置环境变量 `SUISHENG_TEST_INJECTED=1`，让程序接受注入的按键；普通使用不要设置。`EngineSmoke trigger` 自测即在该模式下验证：自定义 F8 按住/松开、捕获 F9 与 Esc、切换为 F9 后 F24 不触发；以及自定义鼠标侧键 1 按住/松开、捕获鼠标侧键 2（`0x06`）不触发听写、自定义鼠标中键按住/松开。
 
@@ -159,7 +161,7 @@ TinyAsr.Wpf/
 
 ### 5.4 文本注入（TextInjector）
 
-- **剪贴板粘贴（paste）**：在 STA 线程里把文本写入剪贴板，发送 `Ctrl+V`（`SendInput`），约 50 ms 后恢复原剪贴板文本；连续听写通过队列顺序执行。
+- **剪贴板粘贴（paste）**：在 STA 线程里读取原文本、写入识别文本（`Clipboard.SetDataObject(text, true)`，按 25 ms 间隔最多重试 24 次，覆盖输入法 / 浏览器 / 剪贴板历史短暂占用 `CLIPBRD_E_CANT_OPEN` 的情况），等 30 ms 后发送 `Ctrl+V`（`SendInput`，同时填虚拟键码与 `MapVirtualKey` 扫描码，并校验 `SendInput` 返回值：被 UIPI 拦截时抛出带错误码的提示），等待约 380 ms 让目标程序处理完粘贴消息后再恢复原剪贴板文本——只在剪贴板里仍是本次写入的文本时才恢复，避免过早恢复导致目标程序粘贴到旧内容，也避免覆盖用户期间新复制的内容；连续听写通过队列顺序执行。
 - **直接打字（keysym）**：使用 `SendInput` 的 `KEYEVENTF_UNICODE` 逐字发送，并处理换行/代理对。
 - **仅复制（clipboard）**：只写剪贴板。
 - 主窗口注入前判断焦点是否在本程序（`Win32.IsForegroundSelf()`），是则只记录不注入。
@@ -169,16 +171,17 @@ TinyAsr.Wpf/
 
 - 无边框透明置顶窗口：`AllowsTransparency=True`、`WindowStyle=None`、`ShowInTaskbar=False`、`Focusable=False`、`IsHitTestVisible=False`。
 - `SourceInitialized` 时设置 `WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，保证鼠标穿透、不抢焦点、不进 Alt+Tab，`Ctrl+V` 始终落在原目标窗口。
-- **固定 740×300 透明画布**（`SizeToContent=Manual`）：麦克风方块固定在底部居中，气泡通过负边距叠在方块上方并随行数向上撑高，多次更新不会改变窗口大小或重新定位。
+- **740 宽透明画布、默认高 300**（`SizeToContent=Manual`）：麦克风方块固定在底部居中；气泡通过 `BubbleHost Margin="0,0,0,-28"` 叠在方块上方。文本不再限制两行或省略号：`BubbleText` 去掉 `MaxHeight` / `TextTrimming`，定稿句子逐行累积、当前实时文本跟在最后一行；`FitWindowHeight()` 在每次文本变化后 `UpdateLayout()` 读取 `BubbleHost.ActualHeight`，内容超过默认高度时把窗口 `Height` 向上扩展（上限为当前前台窗口屏幕工作区高度），再 `Reposition()` 重新贴底——麦克风屏幕位置保持不变，宽度始终 740；内容减少或会话结束时恢复 300 高。
 - 定位：`Reposition()` 根据 `GetForegroundWindow()` 找到目标窗口所在屏幕（`Screen.FromHandle`），用 `SetWindowPos(HWND_TOPMOST, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)` 把麦克风底边放到工作区底边上方 90 DIP（DPI 按 PerMonitorV2 换算）。
 - 置顶保持与前台跟随：33 ms 计时器每 tick 调用 `TrackForeground(now)`：前台窗口变化时立即 `Reposition()` 到新前台窗口所在屏幕（自带重新 `HWND_TOPMOST` 且不激活），其余时间每约 400 ms 用 `AssertTopmost()` 执行 `SetWindowPos(HWND_TOPMOST, 0,0,0,0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)` 重新压到置顶带最上层，防止被其它置顶窗口在两次切换之间盖住；`DpiChanged` 时在布局刷新后重新定位。`SetWindowPos` 全程带 `SWP_NOACTIVATE`，不调用 `Activate()`，不改变 `WS_EX_*` 样式，保证仍不抢焦点、鼠标穿透、不进 Alt+Tab，`Ctrl+V` 始终落在原目标窗口（独占全屏与 UAC 安全桌面仍是系统限制）。
 - 动画：33 ms `DispatcherTimer` 仅在显示时运行。`LevelProvider` 提供实时 RMS；说话检测使用自适应底噪门限（`max(0.002, noiseFloor*2)`），收到实时文字时还会强制点亮 550 ms；左右各三道方头弧线按相位依次律动，缩放与透明度随能量变化。
 - 方块视觉：16×16 像素平铺画刷，录音中为红石红、松开/会话结束为石头灰，麦克风图标颜色随之切换；录音中途的定稿不会提前变灰。
-- 文本生命周期（`Commit` 与 `Complete` 职责分离）：
-  - `SetText` 显示实时文本：非空时清掉 `_hasFinal` 并替换气泡（长按分句后的下一句可继续显示）；空文本时若当前是已定稿句子则保留气泡，否则收起；会话结束流程开始后不再接受实时文本。
-  - `Commit` 只表示“收到一句定稿”：显示定稿气泡并置 `_hasFinal = true`；**不**变灰、**不**置 `_released`、**不**设淡出时间——引擎在长按/连续录音中停顿约 0.5 秒也会定稿一句，此时仍处于 `Recording`，悬浮条必须保持可见且方块保持红石红，直到用户松开或会话结束。
-  - `Complete` 在会话真正结束（引擎回到就绪/出错）时调用：置 `_completed/_released` 并变石头灰；已收到定稿则设 `_autoFadeAt = now + 1100 ms` 后淡出，没有定稿则 260 ms 后淡出；若 `Complete` 先到且无定稿处于 grace 期间又收到最终 `Commit`，`Commit` 会把淡出时间改为 `now + 1100 ms`。
-  - `Release` 仅松开时变灰并停声纹；`Cancel` 立即淡出；淡出 230 ms。全程不显示“识别中 / 已取消”等文案。
+- 文本生命周期（`Commit` 与 `Complete` 职责分离，并在一次会话内累计全文）：
+  - 会话内有 `_finalLines`（已定稿句子列表）与 `_partialText`（当前未定稿句）；`ComposeBubbleText()` 把定稿句子用换行拼接，当前实时文本接在最后一行（`已定稿句1\n已定稿句2\n当前实时句`），`RenderBubble()` 负责更新 `BubbleText` 并调用 `FitWindowHeight()`。`Begin()` 清空两者与气泡。
+  - `SetText` 显示当前实时文本：非空时清掉 `_hasFinal`、更新 `_partialText` 并渲染（不覆盖已定稿行）；空文本只清掉当前实时行，已定稿句子保留，没有定稿也没有实时文本时才收起气泡；会话结束流程开始后不再接受实时文本。
+  - `Commit` 只表示“收到一句定稿”：把该句 `Add` 进 `_finalLines`、清空 `_partialText`、置 `_hasFinal = true` 并渲染（一句一行）；**不**变灰、**不**置 `_released`、**不**设淡出时间——引擎在长按/连续录音中停顿约 0.5 秒也会定稿一句，此时仍处于 `Recording`，悬浮条必须保持可见且方块保持红石红，直到用户松开或会话结束。
+  - `Complete` 在会话真正结束（引擎回到就绪/出错）时调用：置 `_completed/_released` 并变石头灰；已收到定稿（本次会话有已定稿行）则设 `_autoFadeAt = now + 1100 ms` 后淡出并保留全部文字，没有定稿则 260 ms 后淡出；若 `Complete` 先到且无定稿处于 grace 期间又收到最终 `Commit`，`Commit` 会把淡出时间改为 `now + 1100 ms`。
+  - `Release` 仅松开时变灰并停声纹；`Cancel` 立即淡出；淡出 230 ms 后 `HideCore()` 清空文本并恢复 300 高。全程不显示“识别中 / 已取消”等文案。
 
 ### 5.6 界面样式（Themes/Styles.xaml）
 
@@ -234,7 +237,7 @@ TinyAsr.Wpf/
 - **向导覆盖层（`OnboardingOverlay`）**：位于主窗口内容区第 1 行（`Grid.Row="1"`、`Panel.ZIndex="20"`，高于 Toast），深色半透明遮罩 + 居中石头卡片（`Width=700`、`MaxHeight=590`，正文可滚动），不遮挡顶栏的最小化 / 关闭 / 最大化按钮。共 3 步：
   1. 欢迎：三条用法要点。
   2. 准备运行环境：11 个内置模型的下拉框（`PixelCombo` 样式；条目带「已安装 / 约 xx MB」标记）、Silero VAD 状态、三选一下载源（与声库页 `ModelSource` 同步）、进度条 / 速度 / 取消 / 错误显示；主按钮按状态显示「一键下载 / 正在下载… / 重试下载 / 下一步」。
-  3. 触发键（四个预设 + 自定义按键设置 / 使用已保存的自定义键）+ 输入方式三选一；修改立即保存并同步到设置页、听写页快捷控制与向导自身。
+  3. 触发键（四个预设 + 自定义按键设置 / 使用已保存的自定义键）+ 输入方式三选一 + **开机自动启动开关**（`WizardAutoStartSwitch`）；修改立即保存并同步到设置页、听写页快捷控制与向导自身。开机自启动默认值：`OpenOnboardingWizard` 里按 `_settings.AutoStart || !_settings.OnboardingDone` 初始化——首次引导（`OnboardingDone == false`）默认勾选，老用户手动重看时沿用当前设置；`WizardAutoStart_Changed` 调 `TryApplyAutoStartChoice`（与设置页共用，成功写 `settings.json` 并同步 `SetAutoStartSwitch`，失败回滚开关并提示）；在第 3 步关闭 / 完成向导时若仍勾选且 `AutoStart == false`，关闭前补写一次开机自启动。
 - **听写页引导卡片（`SetupGuideCard`）**：位于听写页「目标窗口 / 试听」行下方，`NeedsSetup` 时显示，就绪后隐藏并把空记录区文案恢复为普通提示。按缺失情况显示不同标题 / 说明 / 主按钮：「一键下载（中文模型 + VAD）」「下载 Silero VAD」「下载中文模型 / 下载<语言>模型」；目标模型取 `SelectedModelId` 对应的内置模型，否则 `zh.tzf`。卡片内同样有进度条、速度、取消、错误文本 + 重试，以及「打开声库」。
   - `LoadCurrentModel` 在没有已安装模型时不再清空 `SelectedModelId`，这样用户在向导里选了语言后跳过、重启后引导卡片仍按该语言提示下载；一旦已有可用模型，仍按原有逻辑回落到第一个已安装模型。
 - **共用下载状态机（`MainWindow.Onboarding.cs`）**：`_setupCts / _setupDownloading / _setupCancelling / _setupOrigin ("wizard" | "card") / _setupModelId / _setupIncludeModel / _setupIncludeVad / _setupTaskLabel / _setupProgress / _setupError`。
@@ -264,6 +267,15 @@ TinyAsr.Wpf/
 - `ModelStore.Discover` 扫描模型目录，识别已安装模型；缺少 VAD 时禁止开始听写并引导下载。
 - 「从本地文件添加…」支持 `.tzf` / `.tzf.gz` 模型文件和 `silero_vad.onnx` / `silero_vad.onnx.gz`，复制到模型目录后刷新并尝试加载。
 - `EngineSmoke download` 回归：默认 `auto` 模式下载 Silero VAD、`mirror` 模式通过国内镜像下载同一文件并比对两者 SHA-256 一致、取消清理 `.part`。
+
+### 5.10 软件更新检查（UpdateChecker / UpdateWindow）
+
+- **轻量检查，不自动覆盖**：`Services/UpdateChecker.cs` 用自带 `HttpClient` 请求 GitHub Releases API 的 latest 发布（`https://api.github.com/repos/lengyuefenghua/TinyAsr.Wpf/releases/latest`，默认 User-Agent `TinyAsr-Wpf/<版本>`，10 秒超时，TLS 1.2+），解析 `tag_name` / `name` / `html_url` / `body` / `assets`。`IsNewerVersion` 按 `major.minor.build` 数值比较；`ParseReleaseJson` 选取 `TinyAsr.Wpf-*.zip`（优先 `TinyAsr.Wpf` 前缀）及配套 `.zip.sha256`，只接受 `https://` 的 GitHub 域名链接。403 频率限制、404 无发布、超时等转换为中文错误。
+- **触发入口**：`MainWindow_Loaded` 启动 3 秒延时的一次性 `_updateTimer` 自动检查；托盘菜单「检查更新」（`TrayService.CheckUpdateRequested`）；「设置 → 关于 → 软件更新」的 `BtnCheckUpdate`（有缓存的新版时按钮显示「查看更新」，点击直接重新打开更新窗口，否则重新检查）。`CheckForUpdates(manual)` 用 `_checkingUpdate` 防止并发；自动检查发现新版时：主窗口可见且未在引导 / 听写 / 下载中 → 弹 `UpdateWindow`；主窗口隐藏在托盘 → 只弹托盘气泡提示，不强制弹窗；自动检查失败保持安静，只更新关于页状态。
+- **更新窗口（`UpdateWindow.xaml`）**：无边框像素卡片风格（`Card` + 顶栏拖动 + `TitleCloseBtn`），显示「发现新版本 vX.Y.Z」、当前版本 / 最新版本、可滚动的更新说明，按钮「打开发布页」（默认浏览器打开 `html_url`）与「下载更新包」（无 zip 资产时隐藏）。
+- **下载与校验（`UpdateChecker.DownloadAsync`）**：保存到 `%USERPROFILE%\Downloads`（不可用时回退 `%TEMP%\TinyAsr.Wpf-updates`），先写 `<zip>.part`；响应超时 15 秒、读取停滞超时 25 秒；进度通过 `IProgress<DownloadProgressInfo>` 回到 UI 显示百分比 / 大小 / 速度，下载中按钮变为「取消下载」；完成后校验 zip 文件头 `PK`（`50 4B`），若存在 `.sha256` 资产则读取首个 64 位十六进制哈希并用 `SHA256` 校验文件（不匹配或无效 zip 会丢弃 `.part`），再原子替换目标 zip；完成后按钮变为「打开所在文件夹」（`explorer /select,`）。关闭窗口会取消下载并清理 `.part`。
+- **安全边界**：只下载公开 release 资产、只保存到用户下载目录，不执行下载文件、不自动覆盖程序目录；`ReleaseUrl` / 资产 URL 非 GitHub https 时在解析阶段丢弃。离线或检查失败不影响听写功能。
+- **自测**：`EngineSmoke update` 覆盖版本号解析 / 比较（数值比较、同版本、旧版本、非法输入）、Release JSON 解析、zip / sha256 资产选择与非 https 链接过滤；`EngineSmoke update live` 额外真实请求一次 API；`EngineSmoke update ui` 构造并显示 / 关闭 `UpdateWindow`。
 
 ## 6. 配置文件
 
@@ -297,7 +309,7 @@ TinyAsr.Wpf/
 
 ## 7. 自测（EngineSmoke）
 
-`tests/EngineSmoke` 是控制台自测程序，覆盖引擎离线识别、文本注入、触发键、模型下载/取消、记录统计、首次引导逻辑、悬浮条视觉与麦克风采集：
+`tests/EngineSmoke` 是控制台自测程序，覆盖引擎离线识别、文本注入、触发键、模型下载/取消、记录统计、首次引导逻辑、更新检查逻辑、悬浮条视觉与麦克风采集：
 
 ```powershell
 dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
@@ -321,7 +333,13 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 # 4.5) 首次使用引导的纯逻辑与配置兼容（不弹窗口、不读写磁盘）
 & $exe onboarding
 
-# 4.6) 悬浮条生命周期回归（中途定稿不淡出、后续实时文本可显示、Complete 后按定稿/无定稿停留淡出）
+# 4.55) 更新检查纯逻辑（版本比较 / Release JSON 解析 / 资产选择；不联网）
+& $exe update
+# 可选：真实请求一次 GitHub API；显示并关闭更新弹窗
+& $exe update live
+& $exe update ui
+
+# 4.6) 悬浮条生命周期与全文累计回归（中途定稿不淡出、定稿逐行换行累积、长内容向上撑高且麦克风不动、Complete 后停留淡出）
 & $exe overlay
 
 # 5) 悬浮识别条视觉（合成电平 / 示例文字驱动真实 OverlayWindow，显示 N 秒）
@@ -358,13 +376,13 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 - **不新增第三方包**：保持纯 BCL + P/Invoke；如确需引入，必须先讨论许可（需与 GPL-3.0-or-later 兼容）并在 `THIRD-PARTY-NOTICES.md` 登记。
 - **不改产品名**：对外名称固定为「随声听写」，`TinyAsr.Wpf` 只用于工程/仓库命名。
 - **像素风资源全部自绘**：不引入外部贴图、Logo、字体文件或复制第三方游戏素材。
-- **涉及 HUD 的改动**需回归：按住红石红、松开石头灰、声纹左右对称、文字向上撑高、窗口固定不跳、不抢焦点；录音中途停顿定稿后悬浮条不能提前淡出，`EngineSmoke overlay` 需通过。
+- **涉及 HUD 的改动**需回归：按住红石红、松开石头灰、声纹左右对称、文字向上撑高（窗口向上扩展但麦克风贴底不动）、宽度保持 740、不抢焦点；录音中途停顿定稿后悬浮条不能提前淡出，定稿逐句换行且当前实时句显示在最后一行，`EngineSmoke overlay` 需通过。
 - **涉及识别链路的改动**需回归：停顿后续说、长句流式分句、纯静音/长尾静音不产生凭空文字。
 
 ## 10. 发布前检查清单
 
 - [ ] `dotnet build` Debug 与 Release 均 0 警告 0 错误
-- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit`、`EngineSmoke onboarding` 与 `EngineSmoke overlay` 通过
+- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit`、`EngineSmoke onboarding`、`EngineSmoke update` 与 `EngineSmoke overlay` 通过
 - [ ] 仓库内没有本机个人路径、模型文件、构建产物（`bin/`、`obj/` 已被 `.gitignore` 忽略）
 - [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`CHANGELOG.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
 - [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致
@@ -383,7 +401,7 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 1. `actions/checkout` + `actions/setup-dotnet`（.NET SDK 10.0.x）。运行器已自带 .NET Framework 4.7.2 Targeting Pack；若缺失则用 Chocolatey 安装 `netfx-4.7.2-devpack`。
 2. 校验 `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致，防止随包原生库被替换。
 3. 依次构建主工程 Debug、Release（`-p:Platform=x64`）与 `tests/EngineSmoke` Release。
-4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归）与 `EngineSmoke.exe onboarding`（首次引导逻辑与配置兼容），不需要模型与麦克风。
+4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归）、`EngineSmoke.exe onboarding`（首次引导逻辑与配置兼容）与 `EngineSmoke.exe update`（更新检查纯逻辑），不需要模型、麦克风与网络。
 5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-v<Version>-win-x64.zip` 与同名 `.sha256`，并上传为构建产物 `TinyAsr.Wpf-win-x64`。
 
 **发布任务（release，仅 `v*` 标签）**
