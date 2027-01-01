@@ -161,6 +161,23 @@ namespace EngineSmoke
             Console.WriteLine("[download] bytes=" + len + " in " + sw.ElapsedMilliseconds + " ms, progress reports=" + reports);
             Console.WriteLine("[download] sha256=" + hash + " matchesLocal=" + (string.IsNullOrEmpty(localPath) || !File.Exists(localPath) ? "skipped" : same.ToString()));
 
+            // 国内镜像通道：优先走 gh-proxy 前缀，下载内容必须与官方一致
+            string destMirror = Path.Combine(dir, "mirror", "silero_vad.onnx.gz");
+            string mirrorHash = "";
+            var swMirror = Stopwatch.StartNew();
+            try
+            {
+                ModelDownloader.DownloadAsync("silero_vad.onnx.gz", destMirror, null, CancellationToken.None, ModelCatalog.SourceMirror).GetAwaiter().GetResult();
+                mirrorHash = Sha256(destMirror);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[download] mirror FAILED: " + ex.GetBaseException().Message);
+            }
+            swMirror.Stop();
+            bool mirrorSame = mirrorHash.Length > 0 && mirrorHash == hash;
+            Console.WriteLine("[download] mirror bytes=" + (File.Exists(destMirror) ? new FileInfo(destMirror).Length : 0) + " in " + swMirror.ElapsedMilliseconds + " ms, sha256=" + (mirrorHash.Length > 0 ? mirrorHash : "(failed)") + " sameAsOfficial=" + mirrorSame);
+
             // 取消测试
             string dest2 = Path.Combine(dir, "cancel-ja.tzf.gz");
             var cts = new CancellationTokenSource();
@@ -174,7 +191,7 @@ namespace EngineSmoke
             catch (Exception ex) { Console.WriteLine("[download] cancel unexpected: " + ex.GetType().Name + " " + ex.Message); }
             bool clean = !File.Exists(dest2) && !File.Exists(dest2 + ".part");
             Console.WriteLine("[download] cancel canceled=" + canceled + " filesCleaned=" + clean);
-            int rc = len == 1936861 && same && reports > 0 && canceled && clean ? 0 : 3;
+            int rc = len == 1936861 && same && mirrorSame && reports > 0 && canceled && clean ? 0 : 3;
             Console.WriteLine("[download] " + (rc == 0 ? "PASS" : "FAIL"));
             return rc;
         }

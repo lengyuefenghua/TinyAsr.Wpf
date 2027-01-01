@@ -392,6 +392,7 @@ namespace TinyAsr.Wpf
                 int threads = NearestOption(_settings.Threads, new[] { 2, 4, 6, 8 });
                 _settings.Threads = threads;
                 SetCheckedByTag(new[] { SetThread2, SetThread4, SetThread6, SetThread8 }, threads.ToString());
+                SetCheckedByTag(new[] { SrcAuto, SrcMirror, SrcOfficial }, _settings.ModelSource);
 
                 RebuildMicOptions();
             }

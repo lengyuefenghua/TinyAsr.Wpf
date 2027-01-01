@@ -44,11 +44,63 @@ namespace TinyAsr.Wpf.Models
             return Known.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
         }
 
-        public static IEnumerable<string> CandidateUrls(string fileName)
+        public const string SourceAuto = "auto";         // 官方优先，连接失败 / 超时 / 过慢时切国内镜像
+        public const string SourceMirror = "mirror";     // 国内镜像优先，失败时回退官方
+        public const string SourceOfficial = "official"; // 仅 GitHub 官方源
+
+        private const string OfficialRawBase = "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/";
+        private const string OfficialGithubBase = "https://github.com/dkaraush/tinyasr/raw/main/models/";
+        private const string OfficialPagesBase = "https://dkaraush.github.io/tinyasr/models/";
+
+        // 国内可访问的 GitHub 加速节点（gh-proxy 公益镜像）：在官方 raw 地址前加前缀即可转发。
+        // 它们是第三方服务，可能限流或变动；仅转发下载，失败时会自动尝试其余候选地址。
+        private static readonly string[] MirrorPrefixes =
         {
-            yield return "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/" + fileName;
-            yield return "https://github.com/dkaraush/tinyasr/raw/main/models/" + fileName;
-            yield return "https://dkaraush.github.io/tinyasr/models/" + fileName;
+            "https://gh-proxy.com/",
+            "https://hk.gh-proxy.org/",
+            "https://ghproxy.net/",
+        };
+
+        public static string NormalizeSource(string source)
+        {
+            if (string.Equals(source, SourceMirror, StringComparison.OrdinalIgnoreCase)) return SourceMirror;
+            if (string.Equals(source, SourceOfficial, StringComparison.OrdinalIgnoreCase)) return SourceOfficial;
+            return SourceAuto;
+        }
+
+        /// <summary>按下载源模式返回候选地址（按优先级排序，失败时由调用方依次重试）。</summary>
+        public static IEnumerable<string> CandidateUrls(string fileName, string source = SourceAuto)
+        {
+            string officialRaw = OfficialRawBase + fileName;
+            string officialGithub = OfficialGithubBase + fileName;
+            string officialPages = OfficialPagesBase + fileName;
+            var mirrors = new List<string>(MirrorPrefixes.Length);
+            foreach (var prefix in MirrorPrefixes) mirrors.Add(prefix + officialRaw);
+
+            string mode = NormalizeSource(source);
+            if (mode == SourceOfficial)
+            {
+                yield return officialRaw;
+                yield return officialGithub;
+                yield return officialPages;
+                yield break;
+            }
+            if (mode == SourceMirror)
+            {
+                foreach (var m in mirrors) yield return m;
+                yield return officialRaw;
+                yield return officialGithub;
+                yield return officialPages;
+                yield break;
+            }
+
+            // 自动：官方直连优先；官方第一个地址失败/超时/过慢就插入一个镜像，避免受限网络里把三个官方地址依次等完
+            yield return officialRaw;
+            yield return mirrors[0];
+            yield return officialGithub;
+            yield return mirrors[1];
+            yield return officialPages;
+            for (int i = 2; i < mirrors.Count; i++) yield return mirrors[i];
         }
     }
 }

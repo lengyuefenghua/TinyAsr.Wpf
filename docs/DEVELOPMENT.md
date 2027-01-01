@@ -209,9 +209,19 @@ TinyAsr.Wpf/
 ### 5.8 模型管理与下载
 
 - `ModelCatalog.Known` 内置 11 个官方模型（id / 展示名 / 语言说明 / 大小）。
-- 下载候选地址依次为 `raw.githubusercontent.com`、`github.com/.../raw`、`github.io` 镜像；支持进度回调、取消（`CancellationToken`）与失败清理 `.part` 文件。
-- 下载完成后校验 gzip 头、解压并校验 CRC；解压产物缓存在 `%LocalAppData%\TinyAsrWpf\cache\`，后续直接复用。
+- **下载源模式**（`AppSettings.ModelSource` → `ModelCatalog.CandidateUrls(fileName, source)`，模型与 Silero VAD 共用，声库页可切换）：
+  - `auto`（默认）：官方直连优先，但交错排列镜像兜底 —— `raw.githubusercontent.com` → `gh-proxy.com` → `github.com/.../raw` → `hk.gh-proxy.org` → `dkaraush.github.io` → `ghproxy.net`，避免在受限网络里把三个官方地址依次等完；
+  - `mirror`：国内镜像优先（`gh-proxy.com`、`hk.gh-proxy.org`、`ghproxy.net` 依次），失败再回退全部官方地址；
+  - `official`：仅 `raw.githubusercontent.com`、`github.com/.../raw`、`dkaraush.github.io` 三个官方地址，不走第三方。
+  - 国内镜像为第三方 GitHub 加速节点（gh-proxy 公益服务）：URL 形式为 `<镜像前缀><官方 raw 地址>`，仅转发下载，可能限流或变动，不保证长期可用。
+- `ModelDownloader.DownloadAsync(..., source)` 逐个尝试候选地址：
+  - 响应头超时 8 秒（`ResponseTimeoutMs`）；读完响应头后，每次读取设 15 秒停滞超时（`StallTimeoutMs`）；非 `official` 模式下开始接收数据 20 秒若不足 400 KB（约 20 KB/s）主动放弃当前地址（`SlowGraceMs` / `SlowMinBytes`）。
+  - 使用与调用方 `CancellationToken` 关联的每地址 `CancellationTokenSource`：用户取消时向上抛 `OperationCanceledException` 并清理 `.part`；单地址超时被捕获后换下一个候选地址，全部失败抛「下载失败：最后一次错误」。
+  - 每个地址先写 `<dest>.part`，完整接收后校验 gzip 头（`1F 8B`）再原子替换目标文件；支持进度回调、取消与失败清理。
+- 下载完成后首次加载时解压并校验 gzip CRC；解压产物缓存在 `%LocalAppData%\TinyAsrWpf\cache\`，后续直接复用。
 - `ModelStore.Discover` 扫描模型目录，识别已安装模型；缺少 VAD 时禁止开始听写并引导下载。
+- 「从本地文件添加…」支持 `.tzf` / `.tzf.gz` 模型文件和 `silero_vad.onnx` / `silero_vad.onnx.gz`，复制到模型目录后刷新并尝试加载。
+- `EngineSmoke download` 回归：默认 `auto` 模式下载 Silero VAD、`mirror` 模式通过国内镜像下载同一文件并比对两者 SHA-256 一致、取消清理 `.part`。
 
 ## 6. 配置文件
 
@@ -234,6 +244,7 @@ TinyAsr.Wpf/
   "Threads": 4,                  // 2 | 4 | 6 | 8
   "Language": "auto",            // auto 或语言代码，如 zh-Hans
   "ModelDir": "",                // 为空时使用 %LocalAppData%\TinyAsrWpf\models
+  "ModelSource": "auto",         // 下载源：auto = 官方优先失败用国内镜像；mirror = 国内镜像优先；official = 仅官方
   "SelectedModelId": "zh.tzf"
 }
 ```
@@ -254,7 +265,7 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 # 2) 剪贴板粘贴 / 仅复制注入（会短暂弹出一个测试窗体）
 & $exe inject
 
-# 3) 下载 Silero VAD + 取消清理（会联网）
+# 3) 下载 Silero VAD（官方 + 国内镜像各一次并比对 SHA-256）+ 取消清理（会联网）
 & $exe download
 
 # 4) 识别记录与统计（反射调用提交处理，不弹主窗口）

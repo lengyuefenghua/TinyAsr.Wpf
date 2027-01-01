@@ -24,6 +24,7 @@ namespace TinyAsr.Wpf.Models
         public int Threads { get; set; } = 4;
         public string Language { get; set; } = "auto";
         public string ModelDir { get; set; } = "";
+        public string ModelSource { get; set; } = ModelCatalog.SourceAuto; // auto | mirror | official（下载源）
         public string SelectedModelId { get; set; } = "zh.tzf";
 
         public static string ConfigDir
@@ -81,6 +82,7 @@ namespace TinyAsr.Wpf.Models
             if (Threads < 1) Threads = 1;
             if (Threads > 16) Threads = 16;
             if (string.IsNullOrWhiteSpace(ModelDir)) ModelDir = DefaultModelDir();
+            ModelSource = ModelCatalog.NormalizeSource(ModelSource);
             if (Language == null) Language = "auto";
             if (string.IsNullOrEmpty(SelectedModelId)) SelectedModelId = "zh.tzf";
             if (MicrophoneIndex < -1) MicrophoneIndex = -1;

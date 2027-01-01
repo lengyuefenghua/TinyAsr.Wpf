@@ -392,20 +392,29 @@
 
                             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="下载源" Style="{StaticResource TxtSheetTitle}" Margin="0,0,0,6"/>
                                     <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="来源" Style="{StaticResource TxtMuted}" FontSize="11.5"/>
-                                        <TextBlock Text="GitHub · dkaraush/tinyasr" FontSize="11.5" Foreground="{StaticResource Brush.TextBody}" HorizontalAlignment="Right"/>
+                                        <TextBlock Text="下载源" Style="{StaticResource TxtSheetTitle}"/>
+                                        <TextBlock Text="模型与 VAD 共用" Style="{StaticResource TxtCap}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                     </Grid>
-                                    <Grid Margin="0,0,0,6">
-                                        <TextBlock Text="校验" Style="{StaticResource TxtMuted}" FontSize="11.5"/>
-                                        <TextBlock Text="gzip 文件头 · 解压校验 CRC" FontSize="11.5" Foreground="{StaticResource Brush.TextBody}" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <Grid>
-                                        <TextBlock Text="识别联网" Style="{StaticResource TxtMuted}" FontSize="11.5"/>
-                                        <TextBlock Text="不需要 · 完全本机运行" FontSize="11.5" Foreground="{StaticResource Brush.TextBody}" HorizontalAlignment="Right"/>
-                                    </Grid>
-                                    <TextBlock Text="首次使用需联网下载；下载完成后识别全程离线，不会上传任何语音或文本。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="18" Margin="0,9,0,0"/>
+                                    <RadioButton x:Name="SrcAuto" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="auto" Checked="ModelSource_Checked">
+                                        <StackPanel>
+                                            <TextBlock Text="自动（推荐）" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/>
+                                            <TextBlock Text="先试 GitHub 官方源；连接失败、超时或过慢时自动切换国内镜像" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="SrcMirror" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="mirror" Checked="ModelSource_Checked">
+                                        <StackPanel>
+                                            <TextBlock Text="国内镜像优先" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/>
+                                            <TextBlock Text="GitHub 下载慢或打不开时选这个：先走第三方加速节点（gh-proxy），失败再回退官方源" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="SrcOfficial" Style="{StaticResource OptionRadio}" GroupName="SetModelSource" Tag="official" Checked="ModelSource_Checked">
+                                        <StackPanel>
+                                            <TextBlock Text="仅 GitHub 官方" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/>
+                                            <TextBlock Text="只从 dkaraush/tinyasr 官方地址下载，不经过任何第三方镜像" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <TextBlock Text="官方来源：GitHub · dkaraush/tinyasr。国内镜像为第三方公益加速节点，仅转发下载，可能限流或不稳定；下载后仍校验 gzip 文件头与解压 CRC。首次下载完成后识别全程离线。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="18" Margin="0,6,0,0"/>
                                 </StackPanel>
                             </Border>
 

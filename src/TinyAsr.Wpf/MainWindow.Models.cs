@@ -277,6 +277,22 @@ namespace TinyAsr.Wpf
             ui.SpeedText.Text = p.SpeedMBs.ToString("0.0", CultureInfo.InvariantCulture) + " MB/s";
         }
 
+        // ==================== 下载源 ====================
+
+        private void ModelSource_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            if (rb == null || rb.Tag == null) return;
+            string mode = ModelCatalog.NormalizeSource(rb.Tag as string);
+            if (string.Equals(_settings.ModelSource, mode, StringComparison.Ordinal)) return;
+            _settings.ModelSource = mode;
+            _settings.Save();
+            string label = mode == ModelCatalog.SourceMirror ? "国内镜像优先（失败回退官方）"
+                : mode == ModelCatalog.SourceOfficial ? "仅 GitHub 官方" : "自动（官方优先，失败用国内镜像）";
+            ShowToast("下载源已切换：" + label);
+        }
+
         // ==================== 下载：识别模型 ====================
 
         private async void DownloadModel_Click(object sender, RoutedEventArgs e)
@@ -299,7 +315,7 @@ namespace TinyAsr.Wpf
             bool ok = false;
             try
             {
-                await ModelDownloader.DownloadAsync(fileName, dest, progress, cts.Token);
+                await ModelDownloader.DownloadAsync(fileName, dest, progress, cts.Token, _settings.ModelSource);
                 ok = true;
                 if (ModelStore.FindInstalledFile(_modelDir, _settings.SelectedModelId) == null)
                 {
@@ -441,7 +457,7 @@ namespace TinyAsr.Wpf
             bool ok = false;
             try
             {
-                await ModelDownloader.DownloadAsync(ModelCatalog.VadFileName, Path.Combine(_modelDir, ModelCatalog.VadFileName), progress, cts.Token);
+                await ModelDownloader.DownloadAsync(ModelCatalog.VadFileName, Path.Combine(_modelDir, ModelCatalog.VadFileName), progress, cts.Token, _settings.ModelSource);
                 ok = true;
                 ShowToast("Silero VAD 已下载并就绪");
             }
@@ -470,8 +486,8 @@ namespace TinyAsr.Wpf
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
-                Title = "选择语音识别模型文件",
-                Filter = "语音识别模型 (*.tzf;*.tzf.gz)|*.tzf;*.tzf.gz|所有文件 (*.*)|*.*",
+                Title = "选择语音识别模型或 Silero VAD 文件",
+                Filter = "模型与语音检测 (*.tzf;*.tzf.gz;silero_vad.onnx;silero_vad.onnx.gz)|*.tzf;*.tzf.gz;silero_vad.onnx;silero_vad.onnx.gz|语音识别模型 (*.tzf;*.tzf.gz)|*.tzf;*.tzf.gz|所有文件 (*.*)|*.*",
                 Multiselect = false,
                 CheckFileExists = true,
             };
@@ -479,9 +495,11 @@ namespace TinyAsr.Wpf
             string src = dlg.FileName;
             string name = Path.GetFileName(src);
             string lower = name.ToLowerInvariant();
-            if (!lower.EndsWith(".tzf") && !lower.EndsWith(".tzf.gz"))
+            bool isModel = lower.EndsWith(".tzf") || lower.EndsWith(".tzf.gz");
+            bool isVad = lower == "silero_vad.onnx" || lower == "silero_vad.onnx.gz";
+            if (!isModel && !isVad)
             {
-                ShowToast("只支持 .tzf 或 .tzf.gz 模型文件");
+                ShowToast("只支持 .tzf / .tzf.gz 模型文件或 silero_vad.onnx(.gz)");
                 return;
             }
             try
@@ -502,6 +520,15 @@ namespace TinyAsr.Wpf
             catch (Exception ex)
             {
                 ShowToast("添加失败：" + ex.Message);
+                return;
+            }
+
+            if (isVad)
+            {
+                ShowToast("已添加 Silero VAD：" + name);
+                RefreshModelUi();
+                UpdateRuntimeUi();
+                if (_engineState != EngineState.Recording) LoadCurrentModel();
                 return;
             }
 
