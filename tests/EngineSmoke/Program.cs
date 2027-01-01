@@ -90,7 +90,14 @@ namespace EngineSmoke
                     w.Close();
                     WaitUi(100);
                     uiOk = uiOk && !w.IsVisible;
-                    Console.WriteLine("[update] window shown and closed=" + uiOk);
+                    var ap = new TinyAsr.Wpf.AdminPromptWindow(true);
+                    ap.Show();
+                    WaitUi(300);
+                    bool apShown = ap.IsVisible;
+                    ap.Close();
+                    WaitUi(100);
+                    uiOk = uiOk && apShown && !ap.IsVisible;
+                    Console.WriteLine("[update] UpdateWindow and AdminPromptWindow shown and closed=" + uiOk);
                 }
 
                 bool ok = verOk && parseOk && sameOk && olderOk && uiOk;
@@ -307,11 +314,13 @@ namespace EngineSmoke
             try
             {
                 var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
-                defaultsOk = new AppSettings().OnboardingDone == false;
+                var defaults = new AppSettings();
+                // 新配置默认标准权限（不弹 UAC），首次引导里默认开启开机自启由向导处理
+                defaultsOk = defaults.OnboardingDone == false && defaults.RunAsAdmin == false;
 
-                // 旧版 settings.json 没有 OnboardingDone 字段：应回落为 false，其余字段保持
+                // 旧版 settings.json 没有 OnboardingDone / RunAsAdmin 字段：应回落为 false，其余字段保持
                 var old = ser.Deserialize<AppSettings>("{\"Trigger\":\"custom\",\"CustomTriggerVk\":160}");
-                oldCompatOk = old != null && old.OnboardingDone == false && old.Trigger == "custom" && old.CustomTriggerVk == 160;
+                oldCompatOk = old != null && old.OnboardingDone == false && old.RunAsAdmin == false && old.Trigger == "custom" && old.CustomTriggerVk == 160;
 
                 // 新字段序列化 / 反序列化往返
                 var s = new AppSettings { OnboardingDone = true };
@@ -695,10 +704,13 @@ namespace EngineSmoke
             string r1 = "", clipAfter = "";
             try { System.Windows.Clipboard.SetText("原始剪贴板C"); } catch { }
             var injector = new TextInjector();
+            var outcomeGate = new object();
+            var outcomes = new List<InjectFeedback>();
+            injector.Feedback += fb => { lock (outcomeGate) outcomes.Add(fb); };
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 EnsureForeground(form, tb);
-                injector.EnqueueText("剪贴板XYZ", "paste");
+                injector.EnqueueText("剪贴板XYZ", "paste", "剪贴板XYZ");
                 Pump(1200);
                 r1 = tb.Text;
                 if (r1 == "剪贴板XYZ") break;
@@ -713,13 +725,25 @@ namespace EngineSmoke
             try { clipOnly = System.Windows.Clipboard.GetText(); } catch { }
             string r3 = tb.Text;
 
+            bool feedbackOk = false;
+            lock (outcomeGate)
+            {
+                bool typed = false, copied = false;
+                foreach (var fb in outcomes)
+                {
+                    if (fb.Outcome == InjectOutcome.Typed && fb.RecordText == "剪贴板XYZ") typed = true;
+                    if (fb.Outcome == InjectOutcome.Copied && fb.Method == "clipboard") copied = true;
+                }
+                feedbackOk = typed && copied;
+            }
+
             Console.WriteLine("[inject] after paste: [" + r1 + "] | clipboard restored: " + clipAfter);
-            Console.WriteLine("[inject] after clipboard-only: textbox=[" + r3 + "] clipboard=[" + clipOnly + "]");
+            Console.WriteLine("[inject] after clipboard-only: textbox=[" + r3 + "] clipboard=[" + clipOnly + "] feedback=" + feedbackOk);
             injector.Dispose();
             form.Close();
             // 注：直接打字（SendInput Unicode）在中文输入法激活时会被 IME 接管（测试机的微软拼音会把字母转成候选词），
             // 因此默认改为剪贴板粘贴；这里只验证粘贴与仅复制路径。
-            bool ok = r1 == "剪贴板XYZ" && clipAfter == "原始剪贴板C" && r3 == r1 && clipOnly == "只复制";
+            bool ok = r1 == "剪贴板XYZ" && clipAfter == "原始剪贴板C" && r3 == r1 && clipOnly == "只复制" && feedbackOk;
             Console.WriteLine("[inject] " + (ok ? "PASS" : "FAIL"));
             return ok ? 0 : 2;
         }

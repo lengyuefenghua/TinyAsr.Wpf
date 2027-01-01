@@ -27,8 +27,11 @@ namespace TinyAsr.Wpf
         private readonly TrayService _tray;
         private OverlayWindow _overlay;
         private UpdateWindow _updateWindow;
+        private AdminPromptWindow _adminPromptWindow;
         private UpdateInfo _availableUpdate;
         private bool _checkingUpdate;
+        private bool _adminPromptShownThisRun;
+        private bool _adminNeededReminder;
 
         private readonly DispatcherTimer _toastTimer;
         private readonly DispatcherTimer _pollTimer;
@@ -230,6 +233,15 @@ namespace TinyAsr.Wpf
                 {
                     _updateWindow.Close();
                     _updateWindow = null;
+                }
+            }
+            catch { }
+            try
+            {
+                if (_adminPromptWindow != null)
+                {
+                    _adminPromptWindow.Close();
+                    _adminPromptWindow = null;
                 }
             }
             catch { }
@@ -792,7 +804,22 @@ namespace TinyAsr.Wpf
                 ElevationStateText.Text = "当前权限：" + text;
                 ElevationStateText.Foreground = Brush(admin ? "Brush.TextDim" : "Brush.WarningText");
             }
-            if (ElevationHintPanel != null) ElevationHintPanel.Visibility = admin ? Visibility.Collapsed : Visibility.Visible;
+            if (ElevationHintPanel != null)
+            {
+                // 标准权限是默认正常状态，不常驻警告；只有开启了管理员模式但尚未提权，
+                // 或检测到向管理员窗口输入失败时才提示重新启动。
+                bool show = !admin && (_settings.RunAsAdmin || _adminNeededReminder);
+                ElevationHintPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                if (show && ElevationHintText != null)
+                {
+                    if (_adminNeededReminder)
+                        ElevationHintText.Text = "目标窗口以管理员身份运行，当前标准权限无法输入文字；请开启管理员模式并重新启动。";
+                    else if (App.ElevationDeclined)
+                        ElevationHintText.Text = "未获得管理员权限：当前以标准权限运行，无法向管理员窗口输入文字。";
+                    else
+                        ElevationHintText.Text = "已开启管理员模式但当前仍是标准权限：点击右侧按钮重新启动后生效。";
+                }
+            }
         }
 
         /// <summary>应用「开机自动启动」开关（设置页与首次引导共用）；失败时返回 false 并给出提示。</summary>
@@ -973,9 +1000,11 @@ namespace TinyAsr.Wpf
             if (!_uiReady || _applying) return;
             bool want = SetAdminSwitch.IsChecked == true;
             _settings.RunAsAdmin = want;
+            if (!want) _adminNeededReminder = false;
             _settings.Save();
 
-            // 若已开启开机自启，同步切换启动方式（管理员 → 登录任务；标准用户 → 当前用户启动项）
+            // 若已开启开机自启，同步切换启动方式（管理员 → 登录任务；标准用户 → 当前用户启动项）。
+            // 当前仍是标准权限时无法提前创建高权限登录任务，会在下次以管理员启动后由 SyncOnStartup 自动升级。
             if (_settings.AutoStart)
             {
                 bool usedTask;
@@ -987,10 +1016,25 @@ namespace TinyAsr.Wpf
             }
             UpdateStartupUi();
             UpdateRuntimeUi();
-            ShowToast(want ? "已开启管理员模式：下次启动生效，会自动请求管理员权限" : "已关闭管理员模式：下次以标准权限启动");
+            if (want)
+            {
+                ShowToast(_settings.AutoStart
+                    ? "已开启管理员模式：下次启动生效并请求管理员权限；开机自启无需重设，首次以管理员启动后会自动切换为免 UAC 登录任务"
+                    : "已开启管理员模式：下次启动生效，会自动请求管理员权限");
+            }
+            else
+            {
+                ShowToast("已关闭管理员模式：下次以标准权限启动");
+            }
         }
 
         private void BtnRelaunchAdmin_Click(object sender, RoutedEventArgs e)
+        {
+            PerformRelaunchAsAdmin();
+        }
+
+        /// <summary>以管理员身份重新启动（设置页按钮与“需要管理员权限”提示窗共用）。</summary>
+        private void PerformRelaunchAsAdmin()
         {
             if (StartupService.IsAdministrator())
             {
@@ -1012,6 +1056,42 @@ namespace TinyAsr.Wpf
             _applying = false;
             UpdateStartupUi();
             ShowToast("未获得管理员权限，仍以标准权限运行");
+        }
+
+        /// <summary>输入到管理员窗口被拦截时弹出一次性提示窗（每次运行只弹一次），可一键以管理员身份重新启动。</summary>
+        private void ShowAdminPromptOnce()
+        {
+            if (_adminPromptShownThisRun || StartupService.IsAdministrator()) return;
+            _adminPromptShownThisRun = true;
+            try
+            {
+                if (_adminPromptWindow != null)
+                {
+                    _adminPromptWindow.Close();
+                    _adminPromptWindow = null;
+                }
+                var w = new AdminPromptWindow(_settings.AutoStart);
+                if (MainWindowOnScreen)
+                {
+                    w.Owner = this;
+                    w.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+                    w.ShowInTaskbar = false;
+                }
+                else
+                {
+                    w.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+                    w.ShowInTaskbar = true;
+                }
+                w.RelaunchRequested += PerformRelaunchAsAdmin;
+                _adminPromptWindow = w;
+                w.Closed += (s, e) => { if (ReferenceEquals(_adminPromptWindow, w)) _adminPromptWindow = null; };
+                w.Show();
+                w.Activate();
+            }
+            catch
+            {
+                // 提示窗失败不影响记录与托盘气泡提醒
+            }
         }
 
         // ---------------- 麦克风选择 ----------------
@@ -1327,20 +1407,38 @@ namespace TinyAsr.Wpf
             _settings.Save();
         }
 
-        private void Injector_Feedback(string message)
+        private void Injector_Feedback(InjectFeedback fb)
         {
-            if (message == "typed")
+            if (fb == null) return;
+            Dispatcher.BeginInvoke(new Action(() => HandleInjectorFeedbackOnUi(fb)));
+        }
+
+        private void HandleInjectorFeedbackOnUi(InjectFeedback fb)
+        {
+            switch (fb.Outcome)
             {
-                string target = _lastTypedTarget;
-                Dispatcher.BeginInvoke(new Action(() => ShowToast("已输入到：" + target)));
-            }
-            else if (message == "copied")
-            {
-                Dispatcher.BeginInvoke(new Action(() => ShowToast("已复制到剪贴板")));
-            }
-            else
-            {
-                Dispatcher.BeginInvoke(new Action(() => ShowToast(message)));
+                case InjectOutcome.Typed:
+                    if (MainWindowOnScreen) ShowToast("已输入到：" + _lastTypedTarget);
+                    break;
+                case InjectOutcome.Copied:
+                    if (MainWindowOnScreen) ShowToast("已复制到剪贴板");
+                    break;
+                case InjectOutcome.PermissionDenied:
+                    UpdateTranscriptTag(fb.RecordText, "未输入·需管理员");
+                    _adminNeededReminder = true;
+                    UpdateStartupUi();
+                    if (MainWindowOnScreen)
+                        ShowToast("无法输入：目标窗口需要管理员权限，请在「设置 → 启动与权限」开启管理员模式并重新启动");
+                    else
+                        _tray.ShowBalloon("随声听写 · 需要管理员权限", "目标窗口以管理员身份运行，当前为标准权限，文字未输入。开启管理员模式并重新启动后即可输入。");
+                    ShowAdminPromptOnce();
+                    break;
+                default:
+                    UpdateTranscriptTag(fb.RecordText, "未输入");
+                    string msg = string.IsNullOrEmpty(fb.Message) ? "输入失败" : fb.Message;
+                    if (MainWindowOnScreen) ShowToast(msg);
+                    else _tray.ShowBalloon("随声听写 · 输入失败", msg);
+                    break;
             }
         }
 

@@ -19,7 +19,7 @@ namespace TinyAsr.Wpf.Models
         public bool ShowOverlay { get; set; } = true;
         public bool CloseToTray { get; set; } = true;
         public bool AutoStart { get; set; } = false;            // 开机自动启动（登录时）
-        public bool RunAsAdmin { get; set; } = true;            // 默认以管理员身份启动（可设置）
+        public bool RunAsAdmin { get; set; } = false;           // 默认以标准权限启动；仅向管理员窗口输入时才需开启管理员模式
         public bool FilterFillers { get; set; } = true;         // 过滤语气词（嗯、呃、哦…；单个“啊”保留）
         public bool OnboardingDone { get; set; } = false;        // 是否已看过（或已有可用环境自动跳过）首次使用引导
         public int MicrophoneIndex { get; set; } = -1;          // -1 = 跟随系统默认输入设备；否则为 waveIn 设备索引

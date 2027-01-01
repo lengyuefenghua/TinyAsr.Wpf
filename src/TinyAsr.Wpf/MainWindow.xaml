@@ -708,19 +708,19 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <StackPanel>
                                             <TextBlock Text="开机自动启动" FontSize="12.5" Foreground="{StaticResource Brush.TextBody}"/>
-                                            <TextBlock Text="登录 Windows 后自动运行；管理员模式下用免 UAC 提示的登录任务" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
+                                            <TextBlock Text="登录 Windows 后自动运行；标准权限用当前用户启动项，管理员模式下自动切换为免 UAC 的登录任务" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="SetAutoStartSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SetStartup_Changed" Unchecked="SetStartup_Changed"/>
                                     </Grid>
                                     <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <StackPanel>
-                                            <TextBlock Text="以管理员身份运行（推荐）" FontSize="12.5" Foreground="{StaticResource Brush.TextBody}"/>
-                                            <TextBlock Text="默认开启，可向管理员窗口输入文字；切换后下次启动生效" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
+                                            <TextBlock Text="以管理员身份运行（可选）" FontSize="12.5" Foreground="{StaticResource Brush.TextBody}"/>
+                                            <TextBlock Text="默认关闭：标准权限即可向普通窗口输入；仅在需要向管理员窗口输入文字时开启，切换后下次启动生效" Style="{StaticResource TxtCap}" Margin="0,1,0,0"/>
                                         </StackPanel>
                                         <CheckBox x:Name="SetAdminSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" Checked="SetAdmin_Changed" Unchecked="SetAdmin_Changed"/>
                                     </Grid>
-                                    <Border x:Name="ElevationHintPanel" Background="{StaticResource Brush.WarningSoft}" BorderBrush="{StaticResource Brush.WarningBorder}" BorderThickness="2" Padding="10,8">
+                                    <Border x:Name="ElevationHintPanel" Visibility="Collapsed" Background="{StaticResource Brush.WarningSoft}" BorderBrush="{StaticResource Brush.WarningBorder}" BorderThickness="2" Padding="10,8">
                                         <Grid>
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBlock x:Name="ElevationHintText" Text="当前以标准权限运行，无法向管理员窗口输入文字。" FontSize="11" Foreground="{StaticResource Brush.TextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
@@ -735,7 +735,7 @@
                                     <TextBlock Text="权限说明" Style="{StaticResource TxtSheetTitle}" Margin="0,0,0,9"/>
                                     <Border Background="{StaticResource Brush.WarningSoft}" BorderBrush="{StaticResource Brush.WarningBorder}" BorderThickness="2" CornerRadius="0" Padding="10,9">
                                         <TextBlock TextWrapping="Wrap" LineHeight="18" FontSize="11" Foreground="{StaticResource Brush.TextSecondary}">
-                                            <Run Text="管理员窗口无法直接输入。" FontWeight="SemiBold" Foreground="{StaticResource Brush.WarningText}"/><Run Text="Windows 禁止普通权限程序向以管理员身份运行的程序发送按键。需要对这类窗口听写时，请右键以管理员身份运行本程序。"/>
+                                            <Run Text="默认以标准权限运行，普通窗口听写不需要管理员。" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}"/><Run Text="「剪贴板粘贴」会模拟 Ctrl+V，「直接打字」会发送 Unicode 按键，两者向管理员窗口发送时都会被 Windows 拦截；这时需要开启「以管理员身份运行」并重新启动。「仅复制到剪贴板」不发送按键，不受此限制。"/>
                                         </TextBlock>
                                     </Border>
                                 </StackPanel>
@@ -1081,7 +1081,8 @@
                                         <CheckBox x:Name="WizardAutoStartSwitch" Grid.Column="1" Style="{StaticResource ToggleSwitch}" VerticalAlignment="Center" Checked="WizardAutoStart_Changed" Unchecked="WizardAutoStart_Changed"/>
                                     </Grid>
                                 </Border>
-                                <TextBlock Text="提示：第 3 步的修改会立即保存，之后随时可以在「设置」里调整。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,8,0,0"/>
+                                <TextBlock Text="程序默认以标准权限运行（不弹 UAC），普通窗口听写无需管理员；只有向管理员窗口输入文字时，才需要在「设置 → 启动与权限」开启管理员模式并重新启动。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,8,0,0"/>
+                                <TextBlock Text="提示：第 3 步的修改会立即保存，之后随时可以在「设置」里调整。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Grid>
                     </ScrollViewer>

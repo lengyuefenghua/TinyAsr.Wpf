@@ -78,6 +78,88 @@ namespace TinyAsr.Wpf.Native
             return GetForegroundProcessId() == (uint)Process.GetCurrentProcess().Id;
         }
 
+        // ---------------- 进程提权状态（UIPI 检测） ----------------
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint TOKEN_QUERY = 0x0008;
+        private const int TokenElevation = 20;
+        private static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr tokenHandle, int tokenInformationClass, IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
+
+        private static bool TokenHandleIsElevated(IntPtr token)
+        {
+            if (token == IntPtr.Zero) return false;
+            int size = Marshal.SizeOf(typeof(int));
+            IntPtr buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                int returned;
+                if (!GetTokenInformation(token, TokenElevation, buffer, size, out returned)) return false;
+                return Marshal.ReadInt32(buffer) != 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        /// <summary>当前进程是否已提权（接受 UAC 的管理员令牌；标准权限下为 false）。</summary>
+        public static bool IsCurrentProcessElevated()
+        {
+            IntPtr token;
+            if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, out token)) return false;
+            try { return TokenHandleIsElevated(token); }
+            finally { CloseHandle(token); }
+        }
+
+        /// <summary>指定进程是否已提权（管理员令牌 / 高完整性；无法查询时返回 false，由 SendInput 结果兜底）。</summary>
+        public static bool IsProcessElevated(uint pid)
+        {
+            if (pid == 0) return false;
+            IntPtr process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (process == IntPtr.Zero) return false;
+            try
+            {
+                IntPtr token;
+                if (!OpenProcessToken(process, TOKEN_QUERY, out token)) return false;
+                try { return TokenHandleIsElevated(token); }
+                finally { CloseHandle(token); }
+            }
+            finally
+            {
+                if (process != InvalidHandleValue) CloseHandle(process);
+            }
+        }
+
+        /// <summary>前台窗口是否属于已提权的进程（用于在发送按键 / 粘贴前判定会被 UIPI 拦截）。</summary>
+        public static bool IsForegroundWindowElevated()
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            if (pid == 0) return false;
+            if (pid == (uint)Process.GetCurrentProcess().Id) return IsCurrentProcessElevated();
+            return IsProcessElevated(pid);
+        }
+
         /// <summary>当前前台窗口的简短描述，用于界面提示，例如 "记事本 — 会议纪要.txt"。</summary>
         public static string DescribeForegroundWindow()
         {

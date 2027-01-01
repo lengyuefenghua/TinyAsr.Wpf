@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -16,6 +17,18 @@ namespace TinyAsr.Wpf
         private Brush _barRecBrush;
         private volatile float _micLevel;
         private int _transcriptChars;
+
+        // 记录条目的附加信息（用于注入失败后把「已输入」标签改成实际结果）
+        private sealed class TranscriptMeta
+        {
+            public int Length;
+            public string Text = "";
+            public string Tag = "";
+            public Border Badge;
+            public TextBlock BadgeText;
+        }
+        // 注入失败反馈可能比记录条目先到 UI 线程：先暂存，等 AddTranscriptItem 创建条目时补上
+        private readonly List<KeyValuePair<string, string>> _pendingInjectTags = new List<KeyValuePair<string, string>>();
 
         private void InitMeter()
         {
@@ -140,7 +153,7 @@ namespace TinyAsr.Wpf
                     if ("。？！.!?".IndexOf(last) < 0) toSend += " ";
                 }
                 _lastTypedTarget = Win32.DescribeForegroundWindow();
-                _injector.EnqueueText(toSend, st.InjectMethod);
+                _injector.EnqueueText(toSend, st.InjectMethod, text);
             }
             else if (!test && !previewOnly)
             {
@@ -169,7 +182,6 @@ namespace TinyAsr.Wpf
                 BorderBrush = (Brush)FindResource("Brush.RowLine"),
                 BorderThickness = new Thickness(0, 0, 0, 1),
                 Padding = new Thickness(0, 9, 4, 10),
-                Tag = text.Length,
             };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
@@ -201,6 +213,13 @@ namespace TinyAsr.Wpf
             Grid.SetColumn(txt, 1);
             grid.Children.Add(txt);
 
+            var badgeText = new TextBlock
+            {
+                Text = tag,
+                FontSize = 10.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(badgeColor),
+            };
             var badge = new Border
             {
                 Background = new SolidColorBrush(Color.FromArgb(0x26, badgeColor.R, badgeColor.G, badgeColor.B)),
@@ -210,17 +229,24 @@ namespace TinyAsr.Wpf
                 Padding = new Thickness(8, 1, 8, 2),
                 Margin = new Thickness(12, 1, 0, 0),
                 VerticalAlignment = VerticalAlignment.Top,
-                Child = new TextBlock
-                {
-                    Text = tag,
-                    FontSize = 10.5,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(badgeColor),
-                },
+                Child = badgeText,
             };
             Grid.SetColumn(badge, 2);
             grid.Children.Add(badge);
 
+            var meta = new TranscriptMeta { Length = text.Length, Text = text, Tag = tag, Badge = badge, BadgeText = badgeText };
+            // 若注入失败的反馈先于条目到达，在这里补上实际标签（不再显示“已输入”）
+            for (int i = 0; i < _pendingInjectTags.Count; i++)
+            {
+                if (string.Equals(_pendingInjectTags[i].Key, text, StringComparison.Ordinal))
+                {
+                    ApplyTranscriptResultTag(meta, _pendingInjectTags[i].Value);
+                    _pendingInjectTags.RemoveAt(i);
+                    break;
+                }
+            }
+
+            item.Tag = meta;
             item.Child = grid;
             TranscriptPanel.Children.Add(item);
             _transcriptChars += text.Length;
@@ -228,11 +254,45 @@ namespace TinyAsr.Wpf
             while (TranscriptPanel.Children.Count > 200)
             {
                 var first = TranscriptPanel.Children[0] as FrameworkElement;
-                if (first != null && first.Tag is int) _transcriptChars -= (int)first.Tag;
+                var firstMeta = first != null ? first.Tag as TranscriptMeta : null;
+                if (firstMeta != null) _transcriptChars -= firstMeta.Length;
                 TranscriptPanel.Children.RemoveAt(0);
             }
             UpdateTranscriptStats();
             Dispatcher.BeginInvoke(new Action(() => { try { TranscriptScroll.ScrollToEnd(); } catch { } }), System.Windows.Threading.DispatcherPriority.Background);
+        }
+
+        /// <summary>把最近一条标签为「已输入」且文本匹配的记录改成实际结果（未输入 / 需管理员）；必须在 UI 线程调用。</summary>
+        private void UpdateTranscriptTag(string recordText, string newTag)
+        {
+            string key = recordText ?? "";
+            for (int i = TranscriptPanel.Children.Count - 1; i >= 0; i--)
+            {
+                var item = TranscriptPanel.Children[i] as Border;
+                var meta = item != null ? item.Tag as TranscriptMeta : null;
+                if (meta == null) continue;
+                if (meta.Tag != "已输入") continue;
+                if (!string.Equals(meta.Text, key, StringComparison.Ordinal)) continue;
+                ApplyTranscriptResultTag(meta, newTag);
+                return;
+            }
+            // 条目还没创建（反馈先到 UI 线程）：暂存，等 AddTranscriptItem 补上
+            _pendingInjectTags.Add(new KeyValuePair<string, string>(key, newTag));
+        }
+
+        /// <summary>注入失败后把记录标签改成结果，并用警告色区分于成功的绿色「已输入」。</summary>
+        private static void ApplyTranscriptResultTag(TranscriptMeta meta, string newTag)
+        {
+            if (meta == null) return;
+            meta.Tag = newTag ?? "";
+            if (meta.BadgeText != null) meta.BadgeText.Text = meta.Tag;
+            if (meta.Badge != null)
+            {
+                Color fg = Color.FromRgb(0x7A, 0x52, 0x00);
+                meta.Badge.Background = new SolidColorBrush(Color.FromArgb(0x26, 0xD9, 0xA8, 0x3C));
+                meta.Badge.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xD9, 0xA8, 0x3C));
+                if (meta.BadgeText != null) meta.BadgeText.Foreground = new SolidColorBrush(fg);
+            }
         }
 
         private void UpdateTranscriptStats()

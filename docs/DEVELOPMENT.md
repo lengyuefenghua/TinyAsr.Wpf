@@ -62,6 +62,7 @@ TinyAsr.Wpf/
 │  ├─ MainWindow.Onboarding.cs    首次使用引导向导、听写页未就绪引导卡片、环境下载编排
 │  ├─ OverlayWindow.xaml(.cs)     悬浮识别条：红石/石头方块、方头声纹、像素聊天气泡
 │  ├─ UpdateWindow.xaml(.cs)      检查更新弹窗：更新说明、打开发布页、下载更新包
+│  ├─ AdminPromptWindow.xaml(.cs) 向管理员窗口输入被拦截时的一次性提示窗（一键以管理员身份重新启动）
 │  ├─ Models/
 │  │  ├─ AppSettings.cs           用户设置读写（%AppData%\TinyAsrWpf\settings.json）
 │  │  ├─ OnboardingPolicy.cs      首次引导的纯逻辑判断（是否需要准备环境 / 弹向导 / 自动标记）
@@ -161,10 +162,18 @@ TinyAsr.Wpf/
 
 ### 5.4 文本注入（TextInjector）
 
-- **剪贴板粘贴（paste）**：在 STA 线程里读取原文本、写入识别文本（`Clipboard.SetDataObject(text, true)`，按 25 ms 间隔最多重试 24 次，覆盖输入法 / 浏览器 / 剪贴板历史短暂占用 `CLIPBRD_E_CANT_OPEN` 的情况），等 30 ms 后发送 `Ctrl+V`（`SendInput`，同时填虚拟键码与 `MapVirtualKey` 扫描码，并校验 `SendInput` 返回值：被 UIPI 拦截时抛出带错误码的提示），等待约 380 ms 让目标程序处理完粘贴消息后再恢复原剪贴板文本——只在剪贴板里仍是本次写入的文本时才恢复，避免过早恢复导致目标程序粘贴到旧内容，也避免覆盖用户期间新复制的内容；连续听写通过队列顺序执行。
-- **直接打字（keysym）**：使用 `SendInput` 的 `KEYEVENTF_UNICODE` 逐字发送，并处理换行/代理对。
-- **仅复制（clipboard）**：只写剪贴板。
-- 主窗口注入前判断焦点是否在本程序（`Win32.IsForegroundSelf()`），是则只记录不注入。
+- **权限模型**：程序默认以标准权限运行（`AppSettings.RunAsAdmin` 默认 `false`，旧配置已保存的值不改写）。「剪贴板粘贴」发送 `Ctrl+V` 与「直接打字」发送 Unicode 都通过 `SendInput` 注入，目标窗口以管理员身份运行而本程序是标准权限时，Windows UIPI 会拦截（`ERROR_ACCESS_DENIED`）；只有「仅复制到剪贴板」不发送按键、不受此限制。
+- **提权检测**：`Native/Win32.cs` 新增 `IsCurrentProcessElevated` / `IsProcessElevated(pid)` / `IsForegroundWindowElevated`，用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `OpenProcessToken(TOKEN_QUERY)` + `GetTokenInformation(TokenElevation)` 判断令牌是否已提权（无法查询时按 false 处理，交给 `SendInput` 结果兜底）。
+- **剪贴板粘贴（paste）**：发送前先做提权预检（目标已提权而本程序标准权限 → 直接返回 `PermissionDenied`，不读写剪贴板）。正常路径在 STA 线程里读取原文本、写入识别文本（`Clipboard.SetDataObject(text, true)`，按 25 ms 间隔最多重试 24 次，覆盖输入法 / 浏览器 / 剪贴板历史短暂占用 `CLIPBRD_E_CANT_OPEN` 的情况），等 30 ms 后发送 `Ctrl+V`（`SendInput`，同时填虚拟键码与 `MapVirtualKey` 扫描码，并校验 `SendInput` 返回值：`ERROR_ACCESS_DENIED` 归为 `PermissionDenied`，其它错误抛失败），等待约 380 ms 让目标程序处理完粘贴消息后再恢复原剪贴板文本——只在剪贴板里仍是本次写入的文本时才恢复，避免过早恢复导致目标程序粘贴到旧内容，也避免覆盖用户期间新复制的内容；连续听写通过队列顺序执行。
+- **直接打字（keysym）**：发送前同样做提权预检；使用 `SendInput` 的 `KEYEVENTF_UNICODE` 逐字发送并处理换行/代理对，每批校验 `SendInput` 返回值（`ERROR_ACCESS_DENIED` → `PermissionDenied`）。
+- **仅复制（clipboard）**：只写剪贴板，不做提权检测。
+- **结构化反馈**：`TextInjector.Feedback` 事件参数为 `InjectFeedback { Outcome: Typed | Copied | PermissionDenied | Failed, Message, Method, Text, RecordText }`，在注入线程触发。`MainWindow.Dictation.cs` 的 `Engine_CommitReceived` 入队时传入原始识别文本 `RecordText`；`MainWindow.xaml.cs` 的 `HandleInjectorFeedbackOnUi` 在 UI 线程处理：
+  - `Typed`：主窗口可见时 Toast「已输入到：…」；记录保持「已输入」。
+  - `Copied`：Toast「已复制到剪贴板」。
+  - `PermissionDenied`：`UpdateTranscriptTag(RecordText, "未输入·需管理员")`（标签改用警告色；反馈可能比记录条目先到 UI 线程，此时暂存 `_pendingInjectTags` 由 `AddTranscriptItem` 补上），置 `_adminNeededReminder = true` 让「设置 → 启动与权限」显示提示条与「以管理员身份重新启动」按钮，主窗口可见时 Toast、隐藏在托盘时托盘气泡，并调用 `ShowAdminPromptOnce()` 弹出 `AdminPromptWindow`（每次运行只弹一次；`RelaunchRequested` → `PerformRelaunchAsAdmin()`，窗口内文案会根据 `AutoStart` 说明开机自启无需重设）。
+  - `Failed`（如剪贴板占用、其它 SendInput 错误）：记录标签改为「未输入」（警告色），主窗口可见 Toast / 隐藏时托盘气泡显示失败原因；不弹管理员提示窗。
+- **已知限制**：只能检测权限拦截与 `SendInput` 失败；如果 `SendInput` 已成功但目标程序自己忽略 `Ctrl+V`（焦点不在编辑框、游戏屏蔽按键等），程序无法得知，仍会显示「已输入」。
+- 主窗口注入前判断焦点是否在本程序（`Win32.IsForegroundSelf()`），是则只记录为「仅预览」不注入。
 - `AppendSpace` 为真且末尾不是 `。？！.!?` 时追加一个空格。
 
 ### 5.5 悬浮识别条（OverlayWindow）
@@ -198,13 +207,15 @@ TinyAsr.Wpf/
 
 1. 设置 AppUserModelID（`SuishengTingxie.Desktop`），解析命令行参数：`--autostart` / `--minimized`（静默启动到托盘）、`--no-elevate`（跳过自动提权，供自动化测试使用）。
 2. 创建单实例互斥量 `TinyAsr.Wpf.SingleInstance`（`Global` 不需要，同用户会话内有效）。若已有实例正在运行则提示并退出。若已有管理员实例（高完整性进程）持有互斥量，普通进程打开会抛 `UnauthorizedAccessException`，同样按“已在运行”处理。
-3. 读取 `settings.json`。若 `RunAsAdmin` 为真（默认）且当前不是管理员、且未传 `--no-elevate`：
+3. 读取 `settings.json`。`RunAsAdmin` 默认 `false`（标准权限启动，不请求提权）；仅当配置里明确为 `true` 且当前不是管理员、且未传 `--no-elevate` 时：
    - 先释放并关闭互斥量，再用 `Process.Start(new ProcessStartInfo { UseShellExecute = true, Verb = "runas" })` 重新启动自身（保留原参数，如 `--autostart`）；
    - 用户点「是」：新进程以管理员身份运行并接管互斥量，旧进程退出；
    - 用户点「否」/ UAC 被策略禁止：旧进程重新获取互斥量，置 `ElevationDeclined = true` 继续以标准权限运行，主窗口加载完成后弹出提示（`--autostart` 时不弹提示）。
 4. 创建并显示主窗口。若 `StartMinimized`，先 `ShowInTaskbar=false`，`Show()` 触发 `Loaded` 完成麦克风/钩子/模型加载，随后 `Hide()` 并恢复 `ShowInTaskbar=true`，不弹出主窗口。
 
-**设置页按钮「以管理员身份重新启动」**：`App.RelaunchElevated` 同样先释放互斥量再 `runas` 启动不带参数的新实例；成功后主窗口执行 `ExitApplication()`，失败则恢复互斥量并提示。
+**设置页按钮与提示窗的「以管理员身份重新启动」**：`PerformRelaunchAsAdmin()`（设置页按钮、`AdminPromptWindow` 的 `RelaunchRequested` 共用）先写入 `RunAsAdmin = true`，再调用 `App.RelaunchElevated`——先释放互斥量再 `runas` 启动不带参数的新实例；成功后主窗口执行 `ExitApplication()`，失败（取消 UAC 等）恢复互斥量、写回 `RunAsAdmin = false` 并提示仍以标准权限运行。
+
+**设置页与提示条状态**：`UpdateStartupUi()` 仅在 `!admin && (_settings.RunAsAdmin || _adminNeededReminder)` 时显示 `ElevationHintPanel`：默认标准权限不常驻警告；开启管理员模式但尚未重启时提示点击右侧按钮；启动时取消 UAC（`App.ElevationDeclined`）提示未获得管理员权限；注入失败（`_adminNeededReminder`）提示目标窗口需要管理员。标准权限下状态文字仍显示「标准用户」（`RtAdminText`），但不再用警告色常驻。
 
 **开机自启（`StartupService`）**
 
@@ -275,7 +286,7 @@ TinyAsr.Wpf/
 - **更新窗口（`UpdateWindow.xaml`）**：无边框像素卡片风格（`Card` + 顶栏拖动 + `TitleCloseBtn`），显示「发现新版本 vX.Y.Z」、当前版本 / 最新版本、可滚动的更新说明，按钮「打开发布页」（默认浏览器打开 `html_url`）与「下载更新包」（无 zip 资产时隐藏）。
 - **下载与校验（`UpdateChecker.DownloadAsync`）**：保存到 `%USERPROFILE%\Downloads`（不可用时回退 `%TEMP%\TinyAsr.Wpf-updates`），先写 `<zip>.part`；响应超时 15 秒、读取停滞超时 25 秒；进度通过 `IProgress<DownloadProgressInfo>` 回到 UI 显示百分比 / 大小 / 速度，下载中按钮变为「取消下载」；完成后校验 zip 文件头 `PK`（`50 4B`），若存在 `.sha256` 资产则读取首个 64 位十六进制哈希并用 `SHA256` 校验文件（不匹配或无效 zip 会丢弃 `.part`），再原子替换目标 zip；完成后按钮变为「打开所在文件夹」（`explorer /select,`）。关闭窗口会取消下载并清理 `.part`。
 - **安全边界**：只下载公开 release 资产、只保存到用户下载目录，不执行下载文件、不自动覆盖程序目录；`ReleaseUrl` / 资产 URL 非 GitHub https 时在解析阶段丢弃。离线或检查失败不影响听写功能。
-- **自测**：`EngineSmoke update` 覆盖版本号解析 / 比较（数值比较、同版本、旧版本、非法输入）、Release JSON 解析、zip / sha256 资产选择与非 https 链接过滤；`EngineSmoke update live` 额外真实请求一次 API；`EngineSmoke update ui` 构造并显示 / 关闭 `UpdateWindow`。
+- **自测**：`EngineSmoke update` 覆盖版本号解析 / 比较（数值比较、同版本、旧版本、非法输入）、Release JSON 解析、zip / sha256 资产选择与非 https 链接过滤；`EngineSmoke update live` 额外真实请求一次 API；`EngineSmoke update ui` 构造并显示 / 关闭 `UpdateWindow` 与 `AdminPromptWindow`。
 
 ## 6. 配置文件
 
@@ -292,7 +303,7 @@ TinyAsr.Wpf/
   "ShowOverlay": true,           // 显示悬浮识别条
   "CloseToTray": true,           // 关闭窗口时最小化到托盘
   "AutoStart": false,            // 开机自动启动（登录时；管理员模式下为登录任务，否则为 HKCU Run）
-  "RunAsAdmin": true,            // 默认以管理员身份启动；关闭后不再请求提权
+  "RunAsAdmin": false,           // 默认标准权限启动，不请求提权；仅向管理员窗口输入时开启（旧配置中已保存的值不会被改写）
   "FilterFillers": true,         // 过滤语气词（嗯/呃/哦…与叠用；单个“啊”保留）
   "OnboardingDone": false,       // 是否已看过首次使用引导（已有模型 + VAD 的老用户启动时自动置 true）
   "MicrophoneIndex": -1,         // -1 = 跟随系统默认；否则为 waveIn 输入设备索引
