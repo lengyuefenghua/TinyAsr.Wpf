@@ -45,6 +45,7 @@ namespace TinyAsr.Wpf
         private volatile bool _sessionPreviewOnly;
         private volatile string _lastTypedTarget = "";
         private volatile string _partialText = "";
+        private bool _capturingTrigger;
 
         public MainWindow()
         {
@@ -61,7 +62,7 @@ namespace TinyAsr.Wpf
 
             _engine = new AsrEngine();
             _injector = new TextInjector();
-            _trigger = new TriggerService { TriggerKey = _settings.Trigger, SpaceThresholdMs = _settings.SpaceThresholdMs };
+            _trigger = new TriggerService { CustomVk = _settings.CustomTriggerVk, TriggerKey = _settings.Trigger, SpaceThresholdMs = _settings.SpaceThresholdMs };
             _mic = new AudioCapture();
             _tray = new TrayService();
 
@@ -73,6 +74,7 @@ namespace TinyAsr.Wpf
             _injector.Feedback += Injector_Feedback;
             _trigger.Signaled += Trigger_Signaled;
             _trigger.Failed += Trigger_Failed;
+            _trigger.KeyCaptured += vk => Dispatcher.BeginInvoke(new Action(() => OnTriggerKeyCaptured(vk)));
             _mic.FrameReady += Mic_FrameReady;
             _tray.ShowRequested += () => Dispatcher.BeginInvoke(new Action(ShowMainWindow));
             _tray.ToggleRequested += () => Dispatcher.BeginInvoke(new Action(ToggleDictationFromTray));
@@ -335,24 +337,14 @@ namespace TinyAsr.Wpf
 
         // ==================== 设置 <-> 界面 ====================
 
-        private static string TriggerDisplayName(string trigger)
+        private string TriggerDisplayName(string trigger)
         {
             switch (trigger)
             {
                 case "ralt": return "右 Alt";
                 case "menu": return "菜单键";
                 case "space": return "空格";
-                default: return "右 Ctrl";
-            }
-        }
-
-        private static string TriggerSideLabel(string trigger)
-        {
-            switch (trigger)
-            {
-                case "ralt": return "右 Alt";
-                case "menu": return "菜单键";
-                case "space": return "长按空格";
+                case "custom": return TriggerService.KeyDisplayName(_settings.CustomTriggerVk);
                 default: return "右 Ctrl";
             }
         }
@@ -363,8 +355,9 @@ namespace TinyAsr.Wpf
             try
             {
                 _settings.Normalize();
-                SetCheckedByTag(new[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace }, _settings.Trigger);
-                SetCheckedByTag(new RadioButton[] { SetRctrl, SetRalt, SetMenu, SetSpace }, _settings.Trigger);
+                SetCheckedByTag(new[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace, QuickCustom }, _settings.Trigger);
+                SetCheckedByTag(new RadioButton[] { SetRctrl, SetRalt, SetMenu, SetSpace, SetCustom }, _settings.Trigger);
+                UpdateCustomKeyUi();
 
                 int th = NearestOption(_settings.SpaceThresholdMs, new[] { 300, 350, 400, 500 });
                 _settings.SpaceThresholdMs = th;
@@ -454,6 +447,7 @@ namespace TinyAsr.Wpf
             _settings.Save();
             if (applyTrigger)
             {
+                _trigger.CustomVk = _settings.CustomTriggerVk;
                 _trigger.TriggerKey = _settings.Trigger;
                 _trigger.SpaceThresholdMs = _settings.SpaceThresholdMs;
                 UpdateTriggerUi();
@@ -466,11 +460,16 @@ namespace TinyAsr.Wpf
             if (!_uiReady || _applying) return;
             var rb = sender as RadioButton;
             if (rb == null || rb.Tag == null) return;
-            _settings.Trigger = rb.Tag as string;
-            _applying = true;
-            SetCheckedByTag(new RadioButton[] { SetRctrl, SetRalt, SetMenu, SetSpace }, _settings.Trigger);
-            _applying = false;
-            SaveSettings(true);
+            string trig = rb.Tag as string;
+            if (trig == "custom" && !TriggerService.IsCustomKeyAllowed(_settings.CustomTriggerVk))
+            {
+                // 还没有自定义按键：撤销快捷区的勾选，跳到设置页进入按键捕获
+                RevertTriggerRadios();
+                ShowTab("settings");
+                BeginTriggerCapture();
+                return;
+            }
+            ApplyTriggerChoice(trig);
         }
 
         private void SetTrigger_Checked(object sender, RoutedEventArgs e)
@@ -478,11 +477,134 @@ namespace TinyAsr.Wpf
             if (!_uiReady || _applying) return;
             var rb = sender as RadioButton;
             if (rb == null || rb.Tag == null) return;
-            _settings.Trigger = rb.Tag as string;
-            _applying = true;
-            SetCheckedByTag(new[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace }, _settings.Trigger);
-            _applying = false;
+            string trig = rb.Tag as string;
+            if (trig == "custom" && !TriggerService.IsCustomKeyAllowed(_settings.CustomTriggerVk))
+            {
+                BeginTriggerCapture();
+                return;
+            }
+            ApplyTriggerChoice(trig);
+        }
+
+        // ==================== 触发键：自定义与按键捕获 ====================
+
+        private void BtnCaptureTrigger_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady) return;
+            if (_capturingTrigger)
+            {
+                CancelTriggerCapture();
+                return;
+            }
+            BeginTriggerCapture();
+        }
+
+        private void ApplyTriggerChoice(string trig)
+        {
+            if (_capturingTrigger)
+            {
+                _capturingTrigger = false;
+                _trigger.CancelCapture();
+            }
+            _settings.Trigger = TriggerService.Normalize(trig);
+            if (_settings.Trigger == "custom" && !TriggerService.IsCustomKeyAllowed(_settings.CustomTriggerVk))
+            {
+                _settings.Trigger = "rctrl";
+            }
+            SyncTriggerRadios();
             SaveSettings(true);
+            UpdateCustomKeyUi();
+        }
+
+        private void SyncTriggerRadios()
+        {
+            _applying = true;
+            SetCheckedByTag(new RadioButton[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace, QuickCustom }, _settings.Trigger);
+            SetCheckedByTag(new[] { SetRctrl, SetRalt, SetMenu, SetSpace, SetCustom }, _settings.Trigger);
+            _applying = false;
+        }
+
+        private void RevertTriggerRadios()
+        {
+            SyncTriggerRadios();
+            UpdateCustomKeyUi();
+        }
+
+        private void BeginTriggerCapture()
+        {
+            if (_capturingTrigger || !_uiReady) return;
+            if (_recordingUi || _engineState == EngineState.Recording || _engineState == EngineState.Loading)
+            {
+                ShowToast("录音或加载中不能更改触发键");
+                RevertTriggerRadios();
+                return;
+            }
+            _capturingTrigger = true;
+            _trigger.BeginCapture();
+            // 捕获期间先勾选「自定义按键」，让用户看清正在设置；取消时会恢复原触发键的选中状态
+            _applying = true;
+            SetCustom.IsChecked = true;
+            _applying = false;
+            UpdateCustomKeyUi();
+            ShowToast("请按下要使用的触发键（Esc 取消）");
+        }
+
+        private void CancelTriggerCapture()
+        {
+            if (!_capturingTrigger) return;
+            _capturingTrigger = false;
+            _trigger.CancelCapture();
+            RevertTriggerRadios();
+            ShowToast("已取消自定义触发键");
+        }
+
+        private void OnTriggerKeyCaptured(int vk)
+        {
+            if (!_capturingTrigger) return;
+            if (vk == TriggerService.VkEscape)
+            {
+                CancelTriggerCapture();
+                return;
+            }
+            if (!TriggerService.IsCustomKeyAllowed(vk))
+            {
+                ShowToast("该按键不能用作触发键，请按 F1–F24、Insert、Home、End、PageUp/Down、Pause、CapsLock、左 Ctrl/Alt 等，Esc 取消");
+                return; // 继续等待下一次按键
+            }
+            _capturingTrigger = false;
+            _trigger.CancelCapture();
+            _settings.CustomTriggerVk = vk;
+            _settings.Trigger = "custom";
+            _settings.Save();
+            SyncTriggerRadios();
+            SaveSettings(true);
+            UpdateCustomKeyUi();
+            ShowToast("已设置自定义触发键：" + TriggerService.KeyDisplayName(vk));
+        }
+
+        private void UpdateCustomKeyUi()
+        {
+            if (CustomKeyChipText == null || BtnCaptureTrigger == null || CaptureHintText == null) return;
+            int vk = _settings.CustomTriggerVk;
+            bool has = TriggerService.IsCustomKeyAllowed(vk);
+            string name = has ? TriggerService.KeyDisplayName(vk) : "未设置";
+            CustomKeyChipText.Text = name;
+            BtnCaptureTrigger.Content = _capturingTrigger ? "按下按键…（Esc 取消）" : (has ? "按下新按键…" : "设置按键…");
+            if (_capturingTrigger)
+            {
+                CaptureHintText.Text = "正在等待按键：请按下想用作触发键的按键；Esc 取消";
+                CaptureHintText.Foreground = Brush("Brush.AccentText");
+            }
+            else if (has)
+            {
+                CaptureHintText.Text = "当前自定义键：" + name + "。按住说话、松开结束；按住期间该键不会传给其它程序。";
+                CaptureHintText.Foreground = Brush("Brush.TextDim");
+            }
+            else
+            {
+                CaptureHintText.Text = "尚未设置自定义按键：点左侧按钮后按下想用的按键。";
+                CaptureHintText.Foreground = Brush("Brush.TextDim");
+            }
         }
 
         private void QuickThreshold_Checked(object sender, RoutedEventArgs e)

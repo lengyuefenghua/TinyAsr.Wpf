@@ -2,13 +2,15 @@ using System;
 using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
+using TinyAsr.Wpf.Services;
 
 namespace TinyAsr.Wpf.Models
 {
     /// <summary>用户设置，保存在 %AppData%\TinyAsrWpf\settings.json。</summary>
     public sealed class AppSettings
     {
-        public string Trigger { get; set; } = "rctrl";          // rctrl | ralt | menu | space
+        public string Trigger { get; set; } = "rctrl";          // rctrl | ralt | menu | space | custom
+        public int CustomTriggerVk { get; set; } = 0;           // 自定义触发键虚拟键码（Trigger=custom 时生效；0=未设置）
         public int SpaceThresholdMs { get; set; } = 350;
         // 默认用剪贴板粘贴：SendInput Unicode 会被部分中文输入法拦截（丢空格/候选变化），粘贴更稳
         public string InjectMethod { get; set; } = "paste";    // keysym | paste | clipboard
@@ -75,7 +77,9 @@ namespace TinyAsr.Wpf.Models
 
         public void Normalize()
         {
-            if (Trigger != "rctrl" && Trigger != "ralt" && Trigger != "menu" && Trigger != "space") Trigger = "rctrl";
+            if (Trigger != "rctrl" && Trigger != "ralt" && Trigger != "menu" && Trigger != "space" && Trigger != "custom") Trigger = "rctrl";
+            if (!TriggerService.IsCustomKeyAllowed(CustomTriggerVk)) CustomTriggerVk = 0;
+            if (Trigger == "custom" && CustomTriggerVk == 0) Trigger = "rctrl";
             if (InjectMethod != "keysym" && InjectMethod != "paste" && InjectMethod != "clipboard") InjectMethod = "paste";
             if (SpaceThresholdMs < 150) SpaceThresholdMs = 150;
             if (SpaceThresholdMs > 1500) SpaceThresholdMs = 1500;

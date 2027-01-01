@@ -19,6 +19,7 @@ namespace EngineSmoke
             Console.OutputEncoding = Encoding.UTF8;
             if (mode == "mic") return TestMic(args);
             if (mode == "inject") return TestInject();
+            if (mode == "trigger") return TestTrigger();
             if (mode == "download") return TestDownload();
             if (mode == "hud") return TestHud(args.Length > 1 ? args[1] : "speak", args.Length > 2 ? int.Parse(args[2]) : 8);
             if (mode == "commit") return TestCommit();
@@ -241,6 +242,91 @@ namespace EngineSmoke
                 Pump(80);
             }
             Pump(150);
+        }
+
+        // 触发键回归：自定义按键（F8）按住/松开、按键捕获、切换为 F9 后旧键不再触发
+        private static int TestTrigger()
+        {
+            Environment.SetEnvironmentVariable("SUISHENG_TEST_INJECTED", "1");
+            var signals = new List<TriggerSignal>();
+            var captured = new List<int>();
+            var gate = new object();
+            var svc = new TriggerService { CustomVk = 0x77, TriggerKey = "custom" };
+            svc.Signaled += s => { lock (gate) signals.Add(s); };
+            svc.KeyCaptured += vk => { lock (gate) captured.Add(vk); };
+            try
+            {
+                svc.Start();
+                if (!string.IsNullOrEmpty(svc.LastError))
+                {
+                    Console.WriteLine("[trigger] hook failed: " + svc.LastError);
+                    return 2;
+                }
+                Thread.Sleep(150);
+
+                bool allowedOk = TriggerService.IsCustomKeyAllowed(0x77) && TriggerService.IsCustomKeyAllowed(0x87)
+                    && TriggerService.IsCustomKeyAllowed(0xA2) && TriggerService.IsCustomKeyAllowed(0xA4)
+                    && !TriggerService.IsCustomKeyAllowed(0x1B) && !TriggerService.IsCustomKeyAllowed(0x20)
+                    && !TriggerService.IsCustomKeyAllowed(0x0D) && !TriggerService.IsCustomKeyAllowed(0x41);
+                bool namesOk = TriggerService.KeyDisplayName(0x77) == "F8" && TriggerService.KeyDisplayName(0x87) == "F24"
+                    && TriggerService.KeyDisplayName(0x22) == "PageDown" && TriggerService.KeyDisplayName(0xA2) == "左 Ctrl";
+
+                // 1) 自定义键 F8：按住开始、松开结束
+                TapKey(0x77, 160);
+                TriggerSignal[] s1;
+                lock (gate) s1 = signals.ToArray();
+                bool holdOk = s1.Length == 2 && s1[0] == TriggerSignal.Start && s1[1] == TriggerSignal.Stop;
+                Console.WriteLine("[trigger] custom F8 hold/release -> " + string.Join(",", Array.ConvertAll(s1, x => x.ToString())));
+
+                // 2) 捕获模式：F9 与 Esc 被捕获且不会触发听写
+                lock (gate) captured.Clear();
+                svc.BeginCapture();
+                Thread.Sleep(120);
+                TapKey(0x78, 70);
+                Thread.Sleep(120);
+                TapKey(0x1B, 60);
+                Thread.Sleep(150);
+                int[] cap;
+                int sigCount;
+                lock (gate) { cap = captured.ToArray(); sigCount = signals.Count; }
+                bool captureOk = cap.Length >= 2 && cap[0] == 0x78 && cap[1] == 0x1B && sigCount == 2;
+                Console.WriteLine("[trigger] capture -> " + string.Join(",", Array.ConvertAll(cap, x => "0x" + x.ToString("X2"))) + " signals=" + sigCount);
+                svc.CancelCapture();
+
+                // 3) 切换自定义键为 F9：F9 触发，F24 不触发
+                svc.CustomVk = 0x78;
+                Thread.Sleep(100);
+                lock (gate) signals.Clear();
+                TapKey(0x78, 120);
+                TapKey(0x87, 60);
+                Thread.Sleep(120);
+                TriggerSignal[] s2;
+                lock (gate) s2 = signals.ToArray();
+                bool switchOk = s2.Length == 2 && s2[0] == TriggerSignal.Start && s2[1] == TriggerSignal.Stop;
+                Console.WriteLine("[trigger] switch custom to F9 -> " + string.Join(",", Array.ConvertAll(s2, x => x.ToString())));
+
+                bool ok = allowedOk && namesOk && holdOk && captureOk && switchOk;
+                Console.WriteLine("[trigger] allowed=" + allowedOk + " names=" + namesOk + " hold=" + holdOk + " capture=" + captureOk + " switch=" + switchOk);
+                Console.WriteLine("[trigger] " + (ok ? "PASS" : "FAIL"));
+                return ok ? 0 : 3;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[trigger] FAILED: " + ex);
+                return 2;
+            }
+            finally
+            {
+                try { svc.Dispose(); } catch { }
+            }
+        }
+
+        private static void TapKey(int vk, int holdMs)
+        {
+            keybd_event((byte)vk, 0, 0, UIntPtr.Zero);
+            Thread.Sleep(holdMs);
+            keybd_event((byte)vk, 0, 2, UIntPtr.Zero);
+            Thread.Sleep(40);
         }
 
         private static int TestInject()

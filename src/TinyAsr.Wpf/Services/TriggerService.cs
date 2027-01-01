@@ -18,11 +18,16 @@ namespace TinyAsr.Wpf.Services
     /// <summary>
     /// 全局触发：低级键盘钩子 WH_KEYBOARD_LL + 独立管理线程。
     ///
-    /// 触发键（四选一）：
+    /// 触发键（四选一预设 + 自定义）：
     ///   rctrl / ralt —— 按住开始，松开结束；触发键本身（仅右 Ctrl / 右 Alt）被吞掉，不会传给目标程序，
     ///                   避免右 Alt 弹出浏览器菜单 / 触发 AltGr 等快捷键冲突；期间按其它键或点鼠标视为组合键取消
     ///   menu         —— 按住菜单键（VK_APPS），按键被吞掉，不会弹出右键菜单
     ///   space        —— 按下即吞掉；到达阈值开始录音，未到阈值松开则补发一个普通空格
+    ///   custom       —— 自定义按键（CustomVk）：按住开始、松开结束，该键被吞掉；
+    ///                   只允许非字符键（F1–F24、Insert / Home / End / PageUp / PageDown / Pause / ScrollLock /
+    ///                   CapsLock、左 Ctrl / 左 Alt / 左 Shift / 右 Shift），避免占用正常打字按键。
+    ///   BeginCapture() 进入按键捕获模式：吞掉所有按键，把 keydown 的虚拟键码通过 KeyCaptured 事件发出（Esc = 取消），
+    ///   直到调用 CancelCapture() 为止；用于设置页“按下新按键…”。
     ///
     /// 规则：Esc 在录音中按下 → 取消（并吞掉）。
     /// 注意：被钩子吞掉的触发键不会更新 GetAsyncKeyState（系统收不到该键），
@@ -38,18 +43,31 @@ namespace TinyAsr.Wpf.Services
 
         public event Action<TriggerSignal> Signaled;
         public event Action<string> Failed;
+        /// <summary>按键捕获模式下捕获到的虚拟键码（Esc = VkEscape，由 UI 决定取消或提示不支持）。</summary>
+        public event Action<int> KeyCaptured;
 
         private volatile string _trigger = "rctrl";
+        private volatile int _customVk;
         private volatile int _thresholdMs = 350;
         private volatile bool _sessionActive;
         private volatile bool _disposed;
         private volatile bool _resetRequested;
+        private volatile bool _capturing;
+        private volatile int _captureVk;
         private string _activeTrigger = "rctrl";
+        private int _activeVk = VkRControl;
 
         public string TriggerKey
         {
             get { return _trigger; }
             set { _trigger = Normalize(value); }
+        }
+
+        /// <summary>自定义触发键的虚拟键码（仅 TriggerKey == "custom" 时生效）；非允许按键会被置 0。</summary>
+        public int CustomVk
+        {
+            get { return _customVk; }
+            set { _customVk = IsCustomKeyAllowed(value) ? value : 0; }
         }
 
         public int SpaceThresholdMs
@@ -164,11 +182,73 @@ namespace TinyAsr.Wpf.Services
                 case "ralt":
                 case "menu":
                 case "space":
+                case "custom":
                     return value;
                 default:
                     return "rctrl";
             }
         }
+
+        /// <summary>自定义触发键允许的按键：只接受非字符按键，避免占用正常打字 / 系统快捷键。</summary>
+        public static bool IsCustomKeyAllowed(int vk)
+        {
+            if (vk >= 0x70 && vk <= 0x87) return true; // F1–F24
+            switch (vk)
+            {
+                case 0x2D: // Insert
+                case 0x24: // Home
+                case 0x23: // End
+                case 0x21: // PageUp
+                case 0x22: // PageDown
+                case 0x13: // Pause
+                case 0x91: // ScrollLock
+                case 0x14: // CapsLock
+                case 0xA2: // 左 Ctrl
+                case 0xA4: // 左 Alt
+                case 0xA0: // 左 Shift
+                case 0xA1: // 右 Shift
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public static string KeyDisplayName(int vk)
+        {
+            if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
+            switch (vk)
+            {
+                case 0x2D: return "Insert";
+                case 0x24: return "Home";
+                case 0x23: return "End";
+                case 0x21: return "PageUp";
+                case 0x22: return "PageDown";
+                case 0x13: return "Pause";
+                case 0x91: return "ScrollLock";
+                case 0x14: return "CapsLock";
+                case 0xA2: return "左 Ctrl";
+                case 0xA4: return "左 Alt";
+                case 0xA0: return "左 Shift";
+                case 0xA1: return "右 Shift";
+                default: return vk > 0 ? "VK 0x" + vk.ToString("X2") : "未设置";
+            }
+        }
+
+        /// <summary>进入按键捕获模式：吞掉所有按键，把 keydown 的虚拟键码通过 KeyCaptured 发出（Esc 也会发出，由 UI 判断取消）。</summary>
+        public void BeginCapture()
+        {
+            Reset();
+            _captureVk = 0;
+            _capturing = true;
+        }
+
+        public void CancelCapture()
+        {
+            _capturing = false;
+            _captureVk = 0;
+        }
+
+        public bool IsCapturing { get { return _capturing; } }
 
         public void Start()
         {
@@ -224,7 +304,22 @@ namespace TinyAsr.Wpf.Services
                         if (down || up)
                         {
                             uint vk = k.vkCode;
+
+                            // 按键捕获模式：吞掉所有按键，只记录按下（含自动重复）的虚拟键码，由管理线程发给 UI
+                            if (_capturing)
+                            {
+                                if (down) _captureVk = (int)vk;
+                                return (IntPtr)1;
+                            }
+
                             string trig = _trigger;
+
+                            // 自定义触发键：吞掉按下 / 抬起 / 自动重复，按住说话、松开结束
+                            if (trig == "custom" && _customVk > 0 && vk == (uint)_customVk)
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = vk, Down = down, Up = up });
+                                return (IntPtr)1;
+                            }
 
                             // 长按空格模式：吞掉所有空格按下/抬起/重复，由管理线程决定“补发空格”还是“开始录音”
                             if (trig == "space" && vk == VkSpace)
@@ -273,6 +368,22 @@ namespace TinyAsr.Wpf.Services
         {
             while (!_disposed)
             {
+                if (_capturing)
+                {
+                    // 捕获模式：保持拦截所有按键，逐个把按下的键码交给 UI（UI 选择完会调用 CancelCapture）
+                    int cvk = _captureVk;
+                    if (cvk != 0)
+                    {
+                        _captureVk = 0;
+                        var captured = KeyCaptured;
+                        if (captured != null)
+                        {
+                            try { captured(cvk); } catch { }
+                        }
+                    }
+                    Thread.Sleep(8);
+                    continue;
+                }
                 KeyEvt e;
                 while (_events.TryDequeue(out e))
                 {
@@ -283,13 +394,14 @@ namespace TinyAsr.Wpf.Services
             }
         }
 
-        private static uint VkFor(string trigger)
+        private int VkFor(string trigger)
         {
             switch (trigger)
             {
                 case "ralt": return VkRMenu;
                 case "menu": return VkMenu;
                 case "space": return VkSpace;
+                case "custom": return _customVk;
                 default: return VkRControl;
             }
         }
@@ -313,7 +425,7 @@ namespace TinyAsr.Wpf.Services
             }
 
             string trig = _trigger;
-            uint trigVk = VkFor(trig);
+            int trigVk = VkFor(trig);
 
             if (trig == "space")
             {
@@ -337,6 +449,7 @@ namespace TinyAsr.Wpf.Services
                                 _sessionActive = false;
                             }
                             _activeTrigger = trig;
+                            _activeVk = VkSpace;
                             _phase = Phase.SpaceHeld;
                             _spaceWatch.Restart();
                         }
@@ -385,7 +498,7 @@ namespace TinyAsr.Wpf.Services
             }
 
             // 修饰键触发（rctrl / ralt / menu）
-            if (e.Vk == trigVk)
+            if (e.Vk == (uint)trigVk)
             {
                 if (e.Down)
                 {
@@ -406,6 +519,7 @@ namespace TinyAsr.Wpf.Services
                             _sessionActive = false;
                         }
                         _activeTrigger = trig;
+                        _activeVk = trigVk;
                         _phase = Phase.Active;
                         _sessionActive = true;
                         Emit(TriggerSignal.Start);
@@ -459,8 +573,8 @@ namespace TinyAsr.Wpf.Services
         {
             string trig = _trigger;
 
-            // 切换触发键时重置状态机
-            if (_phase != Phase.Idle && _activeTrigger != trig)
+            // 切换触发键（含自定义键码变化）时重置状态机
+            if (_phase != Phase.Idle && (_activeTrigger != trig || _activeVk != VkFor(trig)))
             {
                 bool wasActive = _sessionActive;
                 _phase = Phase.Idle;

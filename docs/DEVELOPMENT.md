@@ -131,12 +131,14 @@ TinyAsr.Wpf/
 ### 5.2 全局触发键（TriggerService）
 
 - 使用 `WH_KEYBOARD_LL` 低级钩子监听全局按键。
-- 四种触发键：右 Ctrl、右 Alt、菜单键（`VK_APPS`）、空格长按。
+- 触发键：四个预设（右 Ctrl `rctrl`、右 Alt `ralt`、菜单键 `VK_APPS` `menu`、空格长按 `space`）+ 自定义按键 `custom`。
+- 自定义按键：`TriggerService.CustomVk`（虚拟键码）与 `Trigger == "custom"`；`IsCustomKeyAllowed(vk)` 只接受非字符键：F1–F24（0x70–0x87）、Insert、Home、End、PageUp、PageDown、Pause、ScrollLock、CapsLock、左 Ctrl、左 Alt、左 Shift、右 Shift（Esc、空格、回车与字符键不允许，避免占用正常输入）。按住开始、松开结束，钩子同样吞掉该键的 down/up/自动重复；`VkFor` / `Tick` 同时比较触发模式和键码，切换自定义键时重置状态机。显示名由 `KeyDisplayName(vk)` 生成（如 `F8`、`PageDown`、`左 Ctrl`）。
+- 按键捕获：`BeginCapture()` 后钩子吞掉所有按键，只把 keydown 的虚拟键码写入 `_captureVk`，管理线程通过 `KeyCaptured` 事件发给 UI（Esc = `VK_ESCAPE`，由 UI 判定取消）；捕获保持到调用 `CancelCapture()` 为止，期间不处理正常触发事件。设置页「设置按键… / 按下新按键…」→ `BeginTriggerCapture` / `OnTriggerKeyCaptured` / `CancelTriggerCapture` 管理 `_capturingTrigger` 状态：按 Esc 取消并恢复原单选项；按不支持的键只提示、继续等待；按允许的键写入 `CustomTriggerVk` 并立即生效。
 - 触发键在按住期间被钩子**吞掉**，不会传给目标窗口。被吞掉的键不会更新 `GetAsyncKeyState`，所以按住状态完全由钩子的 down/up 事件维护（`_triggerHeld`），并用 `_lastTriggerDownTick` 区分系统自动重复与新一次按下。
 - 长按空格：短按会重新注入一个空格；超过阈值（默认 350 ms）则开始听写，松开结束；期间的重复按键被吞掉。
 - 组合键取消：按住触发键期间检测到其他键按下或鼠标点击（通过钩子与鼠标按键状态）则取消本次听写。
 - 默认忽略带 `LLKHF_INJECTED` 标记的注入事件，避免本程序自己的 `SendInput` 触发误判。
-- 自动化测试时可在启动前设置环境变量 `SUISHENG_TEST_INJECTED=1`，让程序接受注入的按键；普通使用不要设置。
+- 自动化测试时可在启动前设置环境变量 `SUISHENG_TEST_INJECTED=1`，让程序接受注入的按键；普通使用不要设置。`EngineSmoke trigger` 自测即在该模式下验证：自定义 F8 按住/松开、捕获 F9 与 Esc、切换为 F9 后 F24 不触发。
 
 ### 5.3 音频采集（AudioCapture）
 
@@ -229,7 +231,8 @@ TinyAsr.Wpf/
 
 ```json
 {
-  "Trigger": "rctrl",            // rctrl | ralt | menu | space
+  "Trigger": "rctrl",            // rctrl | ralt | menu | space | custom
+  "CustomTriggerVk": 0,          // 自定义触发键虚拟键码（Trigger=custom 时生效，0=未设置；仅允许非字符键）
   "SpaceThresholdMs": 350,       // 300 | 350 | 400 | 500
   "InjectMethod": "paste",       // paste | keysym | clipboard
   "AppendSpace": true,
@@ -264,6 +267,9 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 
 # 2) 剪贴板粘贴 / 仅复制注入（会短暂弹出一个测试窗体）
 & $exe inject
+
+# 2.5) 自定义触发键与按键捕获（通过注入按键验证，进程内自动设置 SUISHENG_TEST_INJECTED=1）
+& $exe trigger
 
 # 3) 下载 Silero VAD（官方 + 国内镜像各一次并比对 SHA-256）+ 取消清理（会联网）
 & $exe download

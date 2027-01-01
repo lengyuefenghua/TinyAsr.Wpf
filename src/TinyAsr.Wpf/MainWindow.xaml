@@ -194,11 +194,12 @@
 
                                     <TextBlock Text="触发键（按住说话）" Style="{StaticResource TxtLabel}" Margin="1,0,0,6"/>
                                     <Border Style="{StaticResource SegContainer}">
-                                        <UniformGrid Rows="1" Columns="4">
-                                            <RadioButton x:Name="QuickRctrl" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="右 Ctrl" FontSize="11.5" Tag="rctrl" Checked="QuickTrigger_Checked"/>
-                                            <RadioButton x:Name="QuickRalt" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="右 Alt" FontSize="11.5" Tag="ralt" Checked="QuickTrigger_Checked"/>
-                                            <RadioButton x:Name="QuickMenu" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="菜单键" FontSize="11.5" Tag="menu" Checked="QuickTrigger_Checked"/>
-                                            <RadioButton x:Name="QuickSpace" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="长按空格" FontSize="11.5" Tag="space" Checked="QuickTrigger_Checked"/>
+                                        <UniformGrid Rows="1" Columns="5">
+                                            <RadioButton x:Name="QuickRctrl" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="右 Ctrl" FontSize="11" Padding="2,4" Tag="rctrl" Checked="QuickTrigger_Checked"/>
+                                            <RadioButton x:Name="QuickRalt" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="右 Alt" FontSize="11" Padding="2,4" Tag="ralt" Checked="QuickTrigger_Checked"/>
+                                            <RadioButton x:Name="QuickMenu" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="菜单键" FontSize="11" Padding="2,4" Tag="menu" Checked="QuickTrigger_Checked"/>
+                                            <RadioButton x:Name="QuickSpace" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="长按空格" FontSize="11" Padding="2,4" Tag="space" Checked="QuickTrigger_Checked"/>
+                                            <RadioButton x:Name="QuickCustom" Style="{StaticResource SegRadio}" GroupName="QuickTrigger" Content="自定义" FontSize="11" Padding="2,4" Tag="custom" Checked="QuickTrigger_Checked"/>
                                         </UniformGrid>
                                     </Border>
 
@@ -468,7 +469,7 @@
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
                                         <TextBlock Text="触发方式" Style="{StaticResource TxtSheetTitle}"/>
-                                        <TextBlock Text="四选一 · 按住说话" Style="{StaticResource TxtCap}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
+                                        <TextBlock Text="四个预设 + 自定义按键" Style="{StaticResource TxtCap}" HorizontalAlignment="Right" VerticalAlignment="Bottom"/>
                                     </Grid>
 
                                     <RadioButton x:Name="SetRctrl" Style="{StaticResource OptionRadio}" GroupName="SetTrigger" Tag="rctrl" Checked="SetTrigger_Checked">
@@ -499,7 +500,7 @@
                                             <TextBlock Text="按住键盘上的菜单键（右键菜单键）说话；按键会被拦截，不会在目标程序中弹出右键菜单。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,3,0,0"/>
                                         </StackPanel>
                                     </RadioButton>
-                                    <RadioButton x:Name="SetSpace" Style="{StaticResource OptionRadio}" GroupName="SetTrigger" Tag="space" Margin="0,0,0,3" Checked="SetTrigger_Checked">
+                                    <RadioButton x:Name="SetSpace" Style="{StaticResource OptionRadio}" GroupName="SetTrigger" Tag="space" Checked="SetTrigger_Checked">
                                         <StackPanel>
                                             <StackPanel Orientation="Horizontal">
                                                 <Border Style="{StaticResource KbdChip}"><TextBlock Text="空格" Style="{StaticResource KbdText}"/></Border>
@@ -507,6 +508,24 @@
                                                 <Border Style="{StaticResource BadgeWarning}" Margin="7,0,0,0"><TextBlock Text="占用空格" FontSize="9.5" Foreground="{StaticResource Brush.WarningText}"/></Border>
                                             </StackPanel>
                                             <TextBlock Text="按住空格超过阈值开始说话，松开结束；短按仍然输入一个空格。启用后长按空格连打与页面滚动会被占用。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="SetCustom" Style="{StaticResource OptionRadio}" GroupName="SetTrigger" Tag="custom" Margin="0,0,0,3" Checked="SetTrigger_Checked">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <Border Style="{StaticResource KbdChip}"><TextBlock x:Name="CustomKeyChipText" Text="未设置" Style="{StaticResource KbdText}"/></Border>
+                                                <TextBlock Text="按住说话" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                                                <Border Style="{StaticResource BadgeAccent}" Margin="7,0,0,0"><TextBlock Text="可自定义" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF7F2E8"/></Border>
+                                            </StackPanel>
+                                            <TextBlock Text="从 F1–F24、Insert、Home、End、PageUp / PageDown、Pause、CapsLock、左 Ctrl / 左 Alt 等非字符按键里任选一个；按住说话、松开结束，按住期间该键会被拦截。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,3,0,0"/>
+                                            <Grid Margin="0,7,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button x:Name="BtnCaptureTrigger" Style="{StaticResource BtnSmall}" Content="设置按键…" Click="BtnCaptureTrigger_Click"/>
+                                                <TextBlock x:Name="CaptureHintText" Grid.Column="1" Style="{StaticResource TxtDim}" FontSize="11" VerticalAlignment="Center" Margin="9,0,0,0" TextWrapping="Wrap" LineHeight="16"/>
+                                            </Grid>
                                         </StackPanel>
                                     </RadioButton>
 
