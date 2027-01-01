@@ -1,6 +1,6 @@
 # 版权与第三方组件声明
 
-本文档说明「随声听写」（仓库名 `TinyAsr.Wpf`）的版权归属，以及随仓库分发或运行时使用的第三方组件、数据与许可。
+本文档说明「随声听写」（仓库名 `TinyAsr.Wpf`）的版权归属，以及参考项目、随仓库分发或运行时使用的第三方组件、数据与许可。
 
 ## 1. 本项目
 
@@ -42,7 +42,21 @@
 
 模型下载地址、解压与管理方式见 [`docs/USAGE.md`](docs/USAGE.md)。
 
-## 4. 运行环境与系统组件
+## 4. 参考项目：TinyASR Studio
+
+| 项目 | 说明 |
+| --- | --- |
+| 名称 | TinyASR Studio（另有 Android 版 TinyASR Studio Mobile） |
+| 作者 | b1mabrouk 及贡献者 |
+| 源码 | <https://github.com/b1mabrouk/tinyasr-studio> |
+| 说明 | 基于 tinyasr 的跨平台（Windows / macOS / Linux / Android）桌面 GUI 与 CLI，Rust 实现，提供离线语音识别、字幕翻译与视频播放等功能 |
+| 许可 | **Apache License 2.0**（<https://www.apache.org/licenses/LICENSE-2.0>） |
+| 与本项目的关系 | 本项目的产品定位、功能设计与部分实现思路（如声库的模型目录与下载缓存）参考了该项目 |
+
+- 特别感谢 TinyASR Studio 的作者 b1mabrouk 及贡献者开源该项目，为本项目提供了重要参考。
+- 本项目是独立的 C# / .NET Framework WPF 实现，未随仓库分发 TinyASR Studio 的源代码或二进制文件；本项目与其没有隶属、合作或背书关系，相关名称与商标归其权利人所有。
+
+## 5. 运行环境与系统组件
 
 | 组件 | 版权 / 许可 | 是否随仓库分发 |
 | --- | --- | --- |
@@ -52,13 +66,13 @@
 
 本项目不包含任何第三方 NuGet 包或第三方 UI 库；界面样式、像素纹理与图标全部由 WPF 的 `DrawingBrush` / `Geometry` 以及 `System.Drawing` 代码自绘。
 
-## 5. 界面风格与商标声明
+## 6. 界面风格与商标声明
 
 - 界面中的草方块、泥土、石头、木板、红石、钻石、金锭等像素元素均为**原创矢量绘制**，仅借鉴了沙盒方块游戏的像素美学，**没有**使用或复制任何第三方游戏的贴图、图标、Logo、字体、音效或界面代码。
 - **Minecraft** 是 Mojang Synergies AB / Microsoft 的商标。本项目与 Mojang、Microsoft、Mojang Studios 没有任何关联、合作、赞助或背书关系，也不是官方产品。
 - 项目中提及的其他名称仅用于说明事实（如组件来源、运行环境），其商标归各自权利人所有。
 
-## 6. 使用说明与再分发提示
+## 7. 使用说明与再分发提示
 
 - 如果你把本程序（含 `native/tinyasr.dll`）重新打包分发，请同时保留本文件、`LICENSE`、`native/tinyasr.sha256`，并向接收者提供本仓库源码及 tinyasr 对应源码的获取方式（即本文件第 1、2 节的链接）。
 - 如果你只是下载官方模型文件在本机使用，请遵循模型来源页面上的许可与署名要求。

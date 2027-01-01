@@ -111,7 +111,7 @@
 
 - **[使用说明](docs/USAGE.md)**：安装、首次配置、听写操作、触发键、悬浮条、输入方式、设置项、托盘、数据位置、常见问题与排查。
 - **[开发与架构说明](docs/DEVELOPMENT.md)**：构建环境、目录结构、线程模型、识别会话、触发钩子、悬浮条定位、样式体系、自测方法与发布检查清单。
-- **[版权与第三方声明](THIRD-PARTY-NOTICES.md)**：本项目版权、tinyasr / Silero VAD / 模型 / .NET / 字体的来源与许可、商标与非关联声明。
+- **[版权与第三方声明](THIRD-PARTY-NOTICES.md)**：本项目版权、参考项目 TinyASR Studio、tinyasr / Silero VAD / 模型 / .NET / 字体的来源与许可、商标与非关联声明。
 - **[LICENSE](LICENSE)**：GNU GPL v3.0 全文。
 
 ## 从源码构建
@@ -198,10 +198,12 @@ TinyAsr.Wpf/
 - 本项目以 **GNU General Public License v3.0 or later（GPL-3.0-or-later）** 发布，全文见 [LICENSE](LICENSE)；版权归 **TinyAsr.Wpf contributors** 所有（Copyright © 2027）。
 - 随包的 `native/tinyasr.dll` 来自 [`dkaraush/tinyasr`](https://github.com/dkaraush/tinyasr) 提交 `39021c53`，该提交以 GPL-3.0-or-later 授权；识别模型与 Silero VAD（MIT）不随仓库分发，由程序在用户点击下载后从上游获取。
 - 界面为原创像素方块风设计，未使用任何第三方游戏的贴图、Logo、字体或代码；本项目与 Mojang、Microsoft 及其任何产品**没有关联、合作或背书关系**，也不是官方产品。
-- 完整的第三方组件、商标与再分发说明见 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**。
+- 本项目参考了 [b1mabrouk/tinyasr-studio](https://github.com/b1mabrouk/tinyasr-studio)（Apache-2.0），为独立的 C# / WPF 实现，未包含其源代码或二进制文件。
+- 完整的第三方组件、参考项目、商标与再分发说明见 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**。
 
 ## 致谢
 
+- [b1mabrouk/tinyasr-studio](https://github.com/b1mabrouk/tinyasr-studio) — 跨平台 tinyasr 桌面 GUI 与 CLI（Apache-2.0）。本项目的产品定位、功能设计与部分实现思路（如声库的模型目录与下载缓存）参考了该项目，在此特别致谢
 - [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) — 本地离线语音识别引擎
 - [snakers4/silero-vad](https://github.com/snakers4/silero-vad) — 语音活动检测（MIT）
 - [espnet/yodas3](https://huggingface.co/datasets/espnet/yodas3) — 上游模型训练语料说明

@@ -17,3 +17,4 @@
 
 - 使用说明见压缩包内 `docs/USAGE.md`，开发与架构说明见仓库 [docs/DEVELOPMENT.md](https://github.com/lengyuefenghua/TinyAsr.Wpf/blob/main/docs/DEVELOPMENT.md)。
 - 本项目以 GPL-3.0-or-later 发布，许可与第三方声明见压缩包内 `LICENSE`、`THIRD-PARTY-NOTICES.md`；对应源码即本标签。
+- 特别感谢参考项目 [b1mabrouk/tinyasr-studio](https://github.com/b1mabrouk/tinyasr-studio)（Apache-2.0）。
