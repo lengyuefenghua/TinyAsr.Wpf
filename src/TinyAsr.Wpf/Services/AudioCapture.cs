@@ -4,8 +4,15 @@ using System.Runtime.InteropServices;
 
 namespace TinyAsr.Wpf.Services
 {
+    /// <summary>输入设备列表项（waveIn 设备索引与名称）。</summary>
+    public sealed class AudioInputDevice
+    {
+        public int Index { get; set; }
+        public string Name { get; set; }
+    }
+
     /// <summary>
-    /// 原生 winmm waveIn 麦克风采集（默认输入设备）。
+    /// 原生 winmm waveIn 麦克风采集（可指定输入设备；-1 表示跟随系统默认输入设备）。
     /// 优先以 16 kHz / 单声道 / 16 bit 打开；不支持时退回 48 kHz 并在回调里线性重采样到 16 kHz。
     /// 固定输出 640 样本（40 ms）一帧，直接喂给 tinyasr_session_push。
     /// </summary>
@@ -13,6 +20,7 @@ namespace TinyAsr.Wpf.Services
     {
         public const int TargetRate = 16000;
         public const int FrameSamples = 640;
+        public const int DefaultDeviceIndex = -1;
 
         private const int WAVE_MAPPER = -1;
         private const uint CALLBACK_FUNCTION = 0x00030000;
@@ -46,6 +54,25 @@ namespace TinyAsr.Wpf.Services
             public IntPtr lpNext;
             public IntPtr reserved;
         }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WAVEINCAPS
+        {
+            public ushort wMid;
+            public ushort wPid;
+            public uint vDriverVersion;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string szPname;
+            public uint dwFormats;
+            public ushort wChannels;
+            public ushort wReserved1;
+        }
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveInGetNumDevs();
+
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode, EntryPoint = "waveInGetDevCapsW")]
+        private static extern int waveInGetDevCaps(UIntPtr uDeviceID, out WAVEINCAPS lpCaps, uint cbCaps);
 
         [DllImport("winmm.dll")]
         private static extern int waveInOpen(out IntPtr hwi, IntPtr uDeviceID, ref WAVEFORMATEX pwfx, IntPtr dwCallback, IntPtr dwInstance, uint fdwOpen);
@@ -81,6 +108,8 @@ namespace TinyAsr.Wpf.Services
         private volatile bool _closing;
         private int _captureRate = TargetRate;
         private bool _running;
+        private int _deviceIndex = DefaultDeviceIndex;
+        private string _deviceName = "默认输入设备";
 
         // 重采样 / 分帧状态（只在 waveIn 回调线程中访问）
         private readonly List<float> _raw = new List<float>(8192);
@@ -94,21 +123,51 @@ namespace TinyAsr.Wpf.Services
 
         public int CaptureRate { get { return _captureRate; } }
         public bool IsRunning { get { return _running; } }
+        public int DeviceIndex { get { return _deviceIndex; } }
+        /// <summary>当前实际打开的输入设备名称（跟随默认时会解析为系统默认设备的具体名称）。</summary>
+        public string DeviceName { get { return _deviceName; } }
         public string DeviceLabel
         {
             get
             {
                 return _captureRate == TargetRate
-                    ? "默认输入设备 · 16 kHz"
-                    : "默认输入设备 · " + _captureRate + " Hz → 16 kHz";
+                    ? _deviceName + " · 16 kHz"
+                    : _deviceName + " · " + _captureRate + " Hz → 16 kHz";
             }
+        }
+
+        /// <summary>枚举所有 waveIn 输入设备（索引从 0 开始）。</summary>
+        public static List<AudioInputDevice> GetDevices()
+        {
+            var list = new List<AudioInputDevice>();
+            try
+            {
+                uint n = waveInGetNumDevs();
+                for (uint i = 0; i < n; i++)
+                {
+                    WAVEINCAPS caps;
+                    if (waveInGetDevCaps(new UIntPtr(i), out caps, (uint)Marshal.SizeOf(typeof(WAVEINCAPS))) != 0) continue;
+                    string name = (caps.szPname ?? "").Trim();
+                    if (name.Length == 0) name = "输入设备 " + (i + 1);
+                    list.Add(new AudioInputDevice { Index = (int)i, Name = name });
+                }
+            }
+            catch { }
+            return list;
         }
 
         public bool Start(out string error)
         {
+            return Start(DefaultDeviceIndex, out error);
+        }
+
+        /// <summary>按指定设备索引启动采集；-1 表示跟随系统默认输入设备。</summary>
+        public bool Start(int deviceIndex, out string error)
+        {
             error = null;
             if (_running) return true;
             _proc = OnWaveIn;
+            _deviceIndex = deviceIndex < 0 ? DefaultDeviceIndex : deviceIndex;
             if (!TryOpen(TargetRate, out error))
             {
                 if (!TryOpen(48000, out error))
@@ -121,6 +180,19 @@ namespace TinyAsr.Wpf.Services
             }
             _running = true;
             return true;
+        }
+
+        /// <summary>停止当前采集并按新的设备索引重新打开（用于在设置里切换麦克风）。</summary>
+        public bool Restart(int deviceIndex, out string error)
+        {
+            error = null;
+            if (_running)
+            {
+                _closing = true;
+                _running = false;
+                Cleanup();
+            }
+            return Start(deviceIndex, out error);
         }
 
         private bool TryOpen(int rate, out string error)
@@ -139,13 +211,29 @@ namespace TinyAsr.Wpf.Services
             };
 
             IntPtr hwi;
-            int r = waveInOpen(out hwi, new IntPtr(WAVE_MAPPER), ref fmt, Marshal.GetFunctionPointerForDelegate(_proc), IntPtr.Zero, CALLBACK_FUNCTION);
+            IntPtr devId = _deviceIndex < 0 ? new IntPtr(WAVE_MAPPER) : new IntPtr(_deviceIndex);
+            int r = waveInOpen(out hwi, devId, ref fmt, Marshal.GetFunctionPointerForDelegate(_proc), IntPtr.Zero, CALLBACK_FUNCTION);
             if (r != 0)
             {
                 error = "waveInOpen 失败（错误码 " + r + "）";
                 return false;
             }
             _hwi = hwi;
+            // 当前输入设备名称：跟随默认时显示“默认输入设备”，指定设备时显示 winmm 暴露的设备名
+            _deviceName = _deviceIndex < 0 ? "默认输入设备" : "输入设备 " + (_deviceIndex + 1);
+            if (_deviceIndex >= 0)
+            {
+                try
+                {
+                    WAVEINCAPS caps;
+                    if (waveInGetDevCaps(new UIntPtr((uint)_deviceIndex), out caps, (uint)Marshal.SizeOf(typeof(WAVEINCAPS))) == 0)
+                    {
+                        string nm = (caps.szPname ?? "").Trim();
+                        if (nm.Length > 0) _deviceName = nm;
+                    }
+                }
+                catch { }
+            }
             _captureRate = rate;
             _step = rate / (double)TargetRate;
             _resamplePos = 0;

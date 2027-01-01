@@ -136,7 +136,24 @@ namespace TinyAsr.Wpf
             _meterTimer.Start();
             TargetText.Text = Win32.DescribeForegroundWindow();
 
-            if (_mic.Start(out string micError))
+            int micIndex = ResolveSavedMicrophone();
+            if (_settings.MicrophoneIndex != micIndex)
+            {
+                _settings.MicrophoneIndex = micIndex;
+                if (micIndex < 0) _settings.MicrophoneName = "";
+                _settings.Save();
+            }
+            bool micOk = _mic.Start(micIndex, out string micError);
+            if (!micOk && micIndex >= 0)
+            {
+                // 选定的麦克风失效（被拔出 / 被占用 / 索引变化）：回退到系统默认输入设备
+                _settings.MicrophoneIndex = -1;
+                _settings.MicrophoneName = "";
+                _settings.Save();
+                micOk = _mic.Start(-1, out micError);
+                if (micOk) ShowToast("所选麦克风不可用，已回退到系统默认输入设备");
+            }
+            if (micOk)
             {
                 RtMicText.Text = _mic.DeviceLabel;
             }
@@ -375,6 +392,8 @@ namespace TinyAsr.Wpf
                 int threads = NearestOption(_settings.Threads, new[] { 2, 4, 6, 8 });
                 _settings.Threads = threads;
                 SetCheckedByTag(new[] { SetThread2, SetThread4, SetThread6, SetThread8 }, threads.ToString());
+
+                RebuildMicOptions();
             }
             finally
             {
@@ -640,6 +659,114 @@ namespace TinyAsr.Wpf
             _applying = false;
             UpdateStartupUi();
             ShowToast("未获得管理员权限，仍以标准权限运行");
+        }
+
+        // ---------------- 麦克风选择 ----------------
+
+        /// <summary>把设置里保存的麦克风解析为当前设备列表中的索引；找不到或跟随默认时返回 -1。</summary>
+        private int ResolveSavedMicrophone()
+        {
+            if (_settings.MicrophoneIndex < 0) return -1;
+            var devices = AudioCapture.GetDevices();
+            for (int i = 0; i < devices.Count; i++)
+            {
+                var d = devices[i];
+                if (d.Index == _settings.MicrophoneIndex &&
+                    (string.IsNullOrEmpty(_settings.MicrophoneName) || string.Equals(d.Name, _settings.MicrophoneName, StringComparison.Ordinal)))
+                    return d.Index;
+            }
+            if (!string.IsNullOrEmpty(_settings.MicrophoneName))
+            {
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    if (string.Equals(devices[i].Name, _settings.MicrophoneName, StringComparison.Ordinal)) return devices[i].Index;
+                }
+            }
+            return -1;
+        }
+
+        private void RebuildMicOptions()
+        {
+            if (MicPanel == null) return;
+            bool prev = _applying;
+            _applying = true;
+            try
+            {
+                MicPanel.Children.Clear();
+                var devices = AudioCapture.GetDevices();
+                int selected = ResolveSavedMicrophone();
+                RadioButton selectedRb = null;
+                AddMicRadio(-1, "跟随系统默认输入设备", ref selectedRb, selected);
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    AddMicRadio(devices[i].Index, devices[i].Name, ref selectedRb, selected);
+                }
+                if (selectedRb == null && MicPanel.Children.Count > 0) selectedRb = (RadioButton)MicPanel.Children[0];
+                if (selectedRb != null) selectedRb.IsChecked = true;
+            }
+            finally
+            {
+                _applying = prev;
+            }
+        }
+
+        private void AddMicRadio(int index, string name, ref RadioButton selectedRb, int selected)
+        {
+            var rb = new RadioButton
+            {
+                Style = (Style)FindResource("OptionRadio"),
+                GroupName = "SetMic",
+                Content = name,
+                Tag = index.ToString(),
+                Margin = new Thickness(0, 0, 0, 2),
+            };
+            rb.Checked += Mic_Checked;
+            MicPanel.Children.Add(rb);
+            if (index == selected) selectedRb = rb;
+        }
+
+        private void Mic_Checked(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady || _applying) return;
+            var rb = sender as RadioButton;
+            int idx;
+            if (rb == null || !int.TryParse(rb.Tag as string, out idx)) return;
+
+            if (_recordingUi || _engineState == EngineState.Recording || _engineState == EngineState.Loading)
+            {
+                RebuildMicOptions();
+                ShowToast("录音或加载中不能切换麦克风");
+                return;
+            }
+
+            string name = idx < 0 ? "" : (Convert.ToString(rb.Content) ?? "");
+            string err;
+            if (_mic.Restart(idx, out err))
+            {
+                _settings.MicrophoneIndex = idx;
+                _settings.MicrophoneName = name;
+                _settings.Save();
+                UpdateRuntimeUi();
+                ShowToast(idx < 0 ? "已切换为跟随系统默认输入设备（" + _mic.DeviceName + "）" : "已切换麦克风：" + _mic.DeviceName);
+                return;
+            }
+
+            // 打不开所选设备：回退到系统默认输入设备
+            string err2;
+            bool fallback = _mic.Restart(-1, out err2);
+            _settings.MicrophoneIndex = -1;
+            _settings.MicrophoneName = "";
+            _settings.Save();
+            RebuildMicOptions();
+            UpdateRuntimeUi();
+            ShowToast(fallback ? "无法打开所选麦克风，已回退到系统默认设备" : "打开麦克风失败：" + (err ?? "未知错误"));
+        }
+
+        private void BtnRefreshMic_Click(object sender, RoutedEventArgs e)
+        {
+            if (!_uiReady) return;
+            RebuildMicOptions();
+            ShowToast("已刷新麦克风列表");
         }
 
         private void SetThreads_Checked(object sender, RoutedEventArgs e)

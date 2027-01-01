@@ -19,6 +19,8 @@ namespace TinyAsr.Wpf.Models
         public bool AutoStart { get; set; } = false;            // 开机自动启动（登录时）
         public bool RunAsAdmin { get; set; } = true;            // 默认以管理员身份启动（可设置）
         public bool FilterFillers { get; set; } = true;         // 过滤语气词（嗯、呃、哦…；单个“啊”保留）
+        public int MicrophoneIndex { get; set; } = -1;          // -1 = 跟随系统默认输入设备；否则为 waveIn 设备索引
+        public string MicrophoneName { get; set; } = "";        // 设备名称（用于设备重排/插拔后重新定位）
         public int Threads { get; set; } = 4;
         public string Language { get; set; } = "auto";
         public string ModelDir { get; set; } = "";
@@ -81,6 +83,9 @@ namespace TinyAsr.Wpf.Models
             if (string.IsNullOrWhiteSpace(ModelDir)) ModelDir = DefaultModelDir();
             if (Language == null) Language = "auto";
             if (string.IsNullOrEmpty(SelectedModelId)) SelectedModelId = "zh.tzf";
+            if (MicrophoneIndex < -1) MicrophoneIndex = -1;
+            if (MicrophoneName == null) MicrophoneName = "";
+            if (MicrophoneIndex < 0) MicrophoneName = "";
         }
 
         public void Save()

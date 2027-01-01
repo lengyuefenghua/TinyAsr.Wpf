@@ -88,6 +88,8 @@ namespace TinyAsr.Wpf
         private void BeginRecordingVisuals()
         {
             _recordingUi = true;
+            if (MicPanel != null) MicPanel.IsEnabled = false;
+            if (BtnRefreshMic != null) BtnRefreshMic.IsEnabled = false;
             HeroEyebrow.Foreground = _sessionIsTest ? Brush("Brush.TealGlow") : Brush("Brush.RecordGlow");
             HeroEyebrow.Text = _sessionIsTest ? "正在试听…" : "正在听…";
             HeroSubText.Text = "正在识别…";
@@ -100,6 +102,8 @@ namespace TinyAsr.Wpf
         {
             if (!_recordingUi) return;
             _recordingUi = false;
+            if (MicPanel != null) MicPanel.IsEnabled = true;
+            if (BtnRefreshMic != null) BtnRefreshMic.IsEnabled = true;
             HeroEyebrow.Foreground = Brush("Brush.AccentGlow");
             BtnTest.IsEnabled = true;
             BtnTestLabel.Text = "在窗口内试听";

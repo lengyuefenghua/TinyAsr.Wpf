@@ -623,6 +623,20 @@
 
                             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                                 <StackPanel>
+                                    <Grid Margin="0,0,0,4">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="麦克风" Style="{StaticResource TxtSheetTitle}"/>
+                                            <TextBlock Text="输入设备" Style="{StaticResource TxtCap}" Margin="9,0,0,3" VerticalAlignment="Bottom"/>
+                                        </StackPanel>
+                                        <Button x:Name="BtnRefreshMic" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource BtnSmall}" Content="刷新" Click="BtnRefreshMic_Click"/>
+                                    </Grid>
+                                    <TextBlock Text="选择听写使用的麦克风；默认跟随 Windows 的系统默认输入设备，切换后立即重新打开录音。" Style="{StaticResource TxtDim}" FontSize="11" Margin="0,0,0,6" TextWrapping="Wrap" LineHeight="17"/>
+                                    <StackPanel x:Name="MicPanel"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                                <StackPanel>
                                     <TextBlock Text="识别引擎" Style="{StaticResource TxtSheetTitle}" Margin="0,0,0,9"/>
                                     <TextBlock Text="识别语言" Style="{StaticResource TxtLabel}" Margin="1,0,0,6"/>
                                     <Border Style="{StaticResource SegContainer}">

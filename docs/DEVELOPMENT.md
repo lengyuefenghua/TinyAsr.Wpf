@@ -137,6 +137,9 @@ TinyAsr.Wpf/
 ### 5.3 音频采集（AudioCapture）
 
 - `waveInOpen` + `CALLBACK_FUNCTION`，16 kHz、单声道、16-bit PCM，每帧 640 样本（40 ms）。
+- 默认设备（`WAVE_MAPPER = -1`）或指定设备索引；`GetDevices()` 通过 `waveInGetNumDevs` / `waveInGetDevCapsW` 枚举设备（`WAVEINCAPS.szPname` 最长 31 字符）。
+- `Start(deviceIndex, out error)` 打开采集；`Restart(deviceIndex, out error)` 先停止并清理当前句柄再按新设备重开，用于设置页切换麦克风。
+- 设置里保存 `MicrophoneIndex` 与 `MicrophoneName`：启动时优先按索引+名称匹配，失败则按名称匹配；都找不到或打开失败时回退到 `-1`（系统默认）并提示。
 - 缓冲区通知 `MM_WIM_DATA = 0x3C0`，回调中把已 prepare 的缓冲区重新 `waveInAddBuffer` 复用。
 - 每个缓冲区转为 `float[]`（-1..1）后交给 `AsrEngine.PushAudio`，同时计算 RMS 提供给悬浮条声纹动画。
 - 设备不可用或打开失败时返回错误信息，界面提示并保持就绪/错误状态。
@@ -222,6 +225,8 @@ TinyAsr.Wpf/
   "AutoStart": false,            // 开机自动启动（登录时；管理员模式下为登录任务，否则为 HKCU Run）
   "RunAsAdmin": true,            // 默认以管理员身份启动；关闭后不再请求提权
   "FilterFillers": true,         // 过滤语气词（嗯/呃/哦…与叠用；单个“啊”保留）
+  "MicrophoneIndex": -1,         // -1 = 跟随系统默认；否则为 waveIn 输入设备索引
+  "MicrophoneName": "",          // 选定设备名称（插拔/重排后按名称回找）
   "Threads": 4,                  // 2 | 4 | 6 | 8
   "Language": "auto",            // auto 或语言代码，如 zh-Hans
   "ModelDir": "",                // 为空时使用 %LocalAppData%\TinyAsrWpf\models
