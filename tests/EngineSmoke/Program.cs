@@ -204,6 +204,7 @@ namespace EngineSmoke
         [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+        [DllImport("user32.dll")] private static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
 
         private static bool ForceForeground(IntPtr hwnd)
         {
@@ -266,10 +267,13 @@ namespace EngineSmoke
 
                 bool allowedOk = TriggerService.IsCustomKeyAllowed(0x77) && TriggerService.IsCustomKeyAllowed(0x87)
                     && TriggerService.IsCustomKeyAllowed(0xA2) && TriggerService.IsCustomKeyAllowed(0xA4)
+                    && TriggerService.IsCustomKeyAllowed(0x04) && TriggerService.IsCustomKeyAllowed(0x05) && TriggerService.IsCustomKeyAllowed(0x06)
                     && !TriggerService.IsCustomKeyAllowed(0x1B) && !TriggerService.IsCustomKeyAllowed(0x20)
                     && !TriggerService.IsCustomKeyAllowed(0x0D) && !TriggerService.IsCustomKeyAllowed(0x41);
                 bool namesOk = TriggerService.KeyDisplayName(0x77) == "F8" && TriggerService.KeyDisplayName(0x87) == "F24"
-                    && TriggerService.KeyDisplayName(0x22) == "PageDown" && TriggerService.KeyDisplayName(0xA2) == "左 Ctrl";
+                    && TriggerService.KeyDisplayName(0x22) == "PageDown" && TriggerService.KeyDisplayName(0xA2) == "左 Ctrl"
+                    && TriggerService.KeyDisplayName(0x04) == "鼠标中键" && TriggerService.KeyDisplayName(0x05) == "鼠标侧键 后退"
+                    && TriggerService.KeyDisplayName(0x06) == "鼠标侧键 前进";
 
                 // 1) 自定义键 F8：按住开始、松开结束
                 TapKey(0x77, 160);
@@ -305,8 +309,44 @@ namespace EngineSmoke
                 bool switchOk = s2.Length == 2 && s2[0] == TriggerSignal.Start && s2[1] == TriggerSignal.Stop;
                 Console.WriteLine("[trigger] switch custom to F9 -> " + string.Join(",", Array.ConvertAll(s2, x => x.ToString())));
 
-                bool ok = allowedOk && namesOk && holdOk && captureOk && switchOk;
-                Console.WriteLine("[trigger] allowed=" + allowedOk + " names=" + namesOk + " hold=" + holdOk + " capture=" + captureOk + " switch=" + switchOk);
+                // 4) 自定义鼠标侧键 1（后退）：按住/松开
+                svc.CustomVk = 0x05;
+                Thread.Sleep(100);
+                lock (gate) signals.Clear();
+                TapMouse(0x0080, 0x0100, 0x0001, 140); // MOUSEEVENTF_XDOWN/XUP, XBUTTON1
+                Thread.Sleep(100);
+                TriggerSignal[] s3;
+                lock (gate) s3 = signals.ToArray();
+                bool mouseHoldOk = s3.Length == 2 && s3[0] == TriggerSignal.Start && s3[1] == TriggerSignal.Stop;
+                Console.WriteLine("[trigger] custom XButton1 hold/release -> " + string.Join(",", Array.ConvertAll(s3, x => x.ToString())));
+
+                // 5) 捕获鼠标侧键 2（前进）：只捕获为 0x06，不触发听写
+                lock (gate) captured.Clear();
+                svc.BeginCapture();
+                Thread.Sleep(120);
+                TapMouse(0x0080, 0x0100, 0x0002, 70); // XBUTTON2
+                Thread.Sleep(150);
+                int[] cap2;
+                int sigCount2;
+                lock (gate) { cap2 = captured.ToArray(); sigCount2 = signals.Count; }
+                bool mouseCaptureOk = cap2.Length >= 1 && cap2[0] == 0x06 && sigCount2 == 2;
+                Console.WriteLine("[trigger] capture mouse -> " + string.Join(",", Array.ConvertAll(cap2, x => "0x" + x.ToString("X2"))) + " signals=" + sigCount2);
+                svc.CancelCapture();
+
+                // 6) 自定义鼠标中键：按住/松开
+                svc.CustomVk = 0x04;
+                Thread.Sleep(100);
+                lock (gate) signals.Clear();
+                TapMouse(0x0020, 0x0040, 0, 120); // MOUSEEVENTF_MIDDLEDOWN/UP
+                Thread.Sleep(100);
+                TriggerSignal[] s4;
+                lock (gate) s4 = signals.ToArray();
+                bool middleOk = s4.Length == 2 && s4[0] == TriggerSignal.Start && s4[1] == TriggerSignal.Stop;
+                Console.WriteLine("[trigger] custom middle hold/release -> " + string.Join(",", Array.ConvertAll(s4, x => x.ToString())));
+
+                bool ok = allowedOk && namesOk && holdOk && captureOk && switchOk && mouseHoldOk && mouseCaptureOk && middleOk;
+                Console.WriteLine("[trigger] allowed=" + allowedOk + " names=" + namesOk + " hold=" + holdOk + " capture=" + captureOk + " switch=" + switchOk
+                    + " mouseHold=" + mouseHoldOk + " mouseCapture=" + mouseCaptureOk + " middle=" + middleOk);
                 Console.WriteLine("[trigger] " + (ok ? "PASS" : "FAIL"));
                 return ok ? 0 : 3;
             }
@@ -326,6 +366,14 @@ namespace EngineSmoke
             keybd_event((byte)vk, 0, 0, UIntPtr.Zero);
             Thread.Sleep(holdMs);
             keybd_event((byte)vk, 0, 2, UIntPtr.Zero);
+            Thread.Sleep(40);
+        }
+
+        private static void TapMouse(uint downFlag, uint upFlag, uint data, int holdMs)
+        {
+            mouse_event(downFlag, 0, 0, data, UIntPtr.Zero);
+            Thread.Sleep(holdMs);
+            mouse_event(upFlag, 0, 0, data, UIntPtr.Zero);
             Thread.Sleep(40);
         }
 

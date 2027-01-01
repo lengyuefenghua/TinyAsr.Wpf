@@ -24,9 +24,12 @@ namespace TinyAsr.Wpf.Services
     ///   menu         —— 按住菜单键（VK_APPS），按键被吞掉，不会弹出右键菜单
     ///   space        —— 按下即吞掉；到达阈值开始录音，未到阈值松开则补发一个普通空格
     ///   custom       —— 自定义按键（CustomVk）：按住开始、松开结束，该键被吞掉；
-    ///                   只允许非字符键（F1–F24、Insert / Home / End / PageUp / PageDown / Pause / ScrollLock /
-    ///                   CapsLock、左 Ctrl / 左 Alt / 左 Shift / 右 Shift），避免占用正常打字按键。
-    ///   BeginCapture() 进入按键捕获模式：吞掉所有按键，把 keydown 的虚拟键码通过 KeyCaptured 事件发出（Esc = 取消），
+    ///                   允许非字符键盘键（F1–F24、Insert / Home / End / PageUp / PageDown / Pause / ScrollLock /
+    ///                   CapsLock、左 Ctrl / 左 Alt / 左 Shift / 右 Shift），以及鼠标侧键（XButton1 后退 / XButton2 前进）
+    ///                   与中键（VK_MBUTTON = 0x04、VK_XBUTTON1 = 0x05、VK_XBUTTON2 = 0x06 作为虚拟键码标识），
+    ///                   避免占用正常打字按键。鼠标键通过 WH_MOUSE_LL 低级鼠标钩子捕获与拦截。
+    ///   BeginCapture() 进入按键捕获模式：键盘钩子吞掉所有按键，鼠标钩子只吞掉侧键/中键（左/右键与滚轮保持正常，
+    ///   方便仍能点击界面按钮），把按下的虚拟键码通过 KeyCaptured 事件发出（Esc = 取消），
     ///   直到调用 CancelCapture() 为止；用于设置页“按下新按键…”。
     ///
     /// 规则：Esc 在录音中按下 → 取消（并吞掉）。
@@ -40,6 +43,10 @@ namespace TinyAsr.Wpf.Services
         public const int VkEscape = 0x1B;
         public const int VkRControl = 0xA3;
         public const int VkRMenu = 0xA5;
+        // 鼠标按键使用系统虚拟键码作为自定义触发键标识（由 WH_MOUSE_LL 钩子捕获）
+        public const int VkMButton = 0x04;   // 鼠标中键（滚轮按下）
+        public const int VkXButton1 = 0x05;  // 鼠标侧键 1（后退）
+        public const int VkXButton2 = 0x06;  // 鼠标侧键 2（前进）
 
         public event Action<TriggerSignal> Signaled;
         public event Action<string> Failed;
@@ -103,6 +110,23 @@ namespace TinyAsr.Wpf.Services
             public int ptY;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
 
@@ -131,12 +155,18 @@ namespace TinyAsr.Wpf.Services
         private static extern IntPtr GetModuleHandle(string lpModuleName);
 
         private const int WH_KEYBOARD_LL = 13;
+        private const int WH_MOUSE_LL = 14;
         private const int WM_KEYDOWN = 0x0100;
         private const int WM_KEYUP = 0x0101;
         private const int WM_SYSKEYDOWN = 0x0104;
         private const int WM_SYSKEYUP = 0x0105;
+        private const int WM_MBUTTONDOWN = 0x0207;
+        private const int WM_MBUTTONUP = 0x0208;
+        private const int WM_XBUTTONDOWN = 0x020B;
+        private const int WM_XBUTTONUP = 0x020C;
         private const uint WM_QUIT = 0x0012;
         private const uint LLKHF_INJECTED = 0x10;
+        private const uint LLMHF_INJECTED = 0x01;
 
         private struct KeyEvt
         {
@@ -159,10 +189,12 @@ namespace TinyAsr.Wpf.Services
         // 仅用于自动化 UI 测试：默认忽略 SendInput 产生的注入按键，设置该环境变量后放行
         private readonly bool _acceptInjected = Environment.GetEnvironmentVariable("SUISHENG_TEST_INJECTED") == "1";
         private readonly LowLevelKeyboardProc _proc;
+        private readonly LowLevelKeyboardProc _mouseProc;
         private Thread _hookThread;
         private Thread _managerThread;
         private uint _hookThreadId;
         private IntPtr _hook = IntPtr.Zero;
+        private IntPtr _mouseHook = IntPtr.Zero;
         private readonly ManualResetEventSlim _hookReady = new ManualResetEventSlim(false);
         private Phase _phase = Phase.Idle;
         private bool _triggerHeld; // 逻辑按住状态：由钩子的 down / up 事件维护（被吞掉的键查不到系统按键状态）
@@ -173,6 +205,7 @@ namespace TinyAsr.Wpf.Services
         public TriggerService()
         {
             _proc = HookProc;
+            _mouseProc = HookProcMouse;
         }
 
         public static string Normalize(string value)
@@ -189,12 +222,21 @@ namespace TinyAsr.Wpf.Services
             }
         }
 
-        /// <summary>自定义触发键允许的按键：只接受非字符按键，避免占用正常打字 / 系统快捷键。</summary>
+        /// <summary>是否为可用作自定义触发键的鼠标按键（中键 / 侧键 1 / 侧键 2）。</summary>
+        public static bool IsMouseKey(int vk)
+        {
+            return vk == VkMButton || vk == VkXButton1 || vk == VkXButton2;
+        }
+
+        /// <summary>自定义触发键允许的按键：只接受非字符键盘键与鼠标侧键/中键，避免占用正常打字 / 系统快捷键。</summary>
         public static bool IsCustomKeyAllowed(int vk)
         {
             if (vk >= 0x70 && vk <= 0x87) return true; // F1–F24
             switch (vk)
             {
+                case VkMButton:   // 鼠标中键
+                case VkXButton1:  // 鼠标侧键 1（后退）
+                case VkXButton2:  // 鼠标侧键 2（前进）
                 case 0x2D: // Insert
                 case 0x24: // Home
                 case 0x23: // End
@@ -218,6 +260,9 @@ namespace TinyAsr.Wpf.Services
             if (vk >= 0x70 && vk <= 0x87) return "F" + (vk - 0x6F);
             switch (vk)
             {
+                case VkMButton: return "鼠标中键";
+                case VkXButton1: return "鼠标侧键 后退";
+                case VkXButton2: return "鼠标侧键 前进";
                 case 0x2D: return "Insert";
                 case 0x24: return "Home";
                 case 0x23: return "End";
@@ -274,6 +319,8 @@ namespace TinyAsr.Wpf.Services
                 if (f != null) f(LastError);
                 return;
             }
+            // 低级鼠标钩子：仅用于自定义鼠标触发键（侧键/中键）与按键捕获；安装失败不影响键盘触发
+            _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, hMod, 0);
             _hookReady.Set();
 
             MSG msg;
@@ -282,11 +329,70 @@ namespace TinyAsr.Wpf.Services
                 TranslateMessage(ref msg);
                 DispatchMessage(ref msg);
             }
+            if (_mouseHook != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(_mouseHook);
+                _mouseHook = IntPtr.Zero;
+            }
             if (_hook != IntPtr.Zero)
             {
                 UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
             }
+        }
+
+        /// <summary>低级鼠标钩子：捕获模式下捕获侧键/中键；自定义触发键为鼠标键时拦截其按下/抬起并转发给状态机。</summary>
+        private IntPtr HookProcMouse(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                try
+                {
+                    var m = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    if ((m.flags & LLMHF_INJECTED) == 0 || _acceptInjected)
+                    {
+                        int msg = wParam.ToInt32();
+                        int vk = 0;
+                        bool down = false;
+                        bool up = false;
+                        if (msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP)
+                        {
+                            int which = (int)((m.mouseData >> 16) & 0xFFFF);
+                            if (which == 1) vk = VkXButton1;
+                            else if (which == 2) vk = VkXButton2;
+                            down = msg == WM_XBUTTONDOWN;
+                            up = msg == WM_XBUTTONUP;
+                        }
+                        else if (msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP)
+                        {
+                            vk = VkMButton;
+                            down = msg == WM_MBUTTONDOWN;
+                            up = msg == WM_MBUTTONUP;
+                        }
+
+                        if (vk != 0 && (down || up))
+                        {
+                            // 捕获模式：只拦截侧键/中键（左/右键与滚轮照常传给界面，仍可点击按钮或按 Esc 取消）
+                            if (_capturing)
+                            {
+                                if (down) _captureVk = vk;
+                                return (IntPtr)1;
+                            }
+                            string trig = _trigger;
+                            if (trig == "custom" && _customVk == vk)
+                            {
+                                _events.Enqueue(new KeyEvt { Vk = (uint)vk, Down = down, Up = up });
+                                return (IntPtr)1;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    // 钩子回调里不能抛异常
+                }
+            }
+            return CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
         }
 
         private IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
@@ -564,14 +670,24 @@ namespace TinyAsr.Wpf.Services
             return (Win32.GetAsyncKeyState(vk) & 0x8000) != 0;
         }
 
-        private static bool MousePressed()
+        /// <summary>是否有鼠标按键处于按下状态；excludeVk 为当前自定义鼠标触发键时不计入（否则会被误判为“按了其它鼠标键”而取消）。</summary>
+        private static bool MousePressed(int excludeVk)
         {
-            return IsDown(0x01) || IsDown(0x02) || IsDown(0x04) || IsDown(0x05) || IsDown(0x06);
+            for (int vk = 0x01; vk <= 0x06; vk++)
+            {
+                if (vk == excludeVk) continue;
+                if (vk == 0x03) continue; // 0x03 无对应鼠标键
+                if (IsDown(vk)) return true;
+            }
+            return false;
         }
 
         private void Tick()
         {
             string trig = _trigger;
+            int trigVk = VkFor(trig);
+            int excludeMouseVk = (trig == "custom" && IsMouseKey(trigVk)) ? trigVk : 0;
+            bool otherMouseDown = MousePressed(excludeMouseVk);
 
             // 切换触发键（含自定义键码变化）时重置状态机
             if (_phase != Phase.Idle && (_activeTrigger != trig || _activeVk != VkFor(trig)))
@@ -596,7 +712,7 @@ namespace TinyAsr.Wpf.Services
             // 长按空格达到阈值 -> 开始录音
             if (_phase == Phase.SpaceHeld)
             {
-                if (MousePressed())
+                if (MousePressed(0))
                 {
                     // 空格尚未到阈值时点鼠标：与“按住空格期间按其它键”一致，按短按补一个空格并结束本次按住
                     Emit(TriggerSignal.ShortSpace);
@@ -621,7 +737,7 @@ namespace TinyAsr.Wpf.Services
             // 按住期间点击鼠标 -> 视为组合操作，取消
             if (_phase == Phase.Active || _phase == Phase.SpaceRecording)
             {
-                if (MousePressed())
+                if (otherMouseDown)
                 {
                     CancelByChord();
                 }

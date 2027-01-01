@@ -261,9 +261,13 @@ namespace TinyAsr.Wpf
                 Dispatcher.BeginInvoke(new Action<string>(ShowToast), message);
                 return;
             }
-            ToastText.Text = message ?? "";
+            string text = message ?? "";
+            ToastText.Text = text;
             ToastBorder.Visibility = Visibility.Visible;
             _toastTimer.Stop();
+            // 长提示多留一点阅读时间：短提示 2.8 秒，长提示按字数延长，最长约 5.2 秒
+            int ms = Math.Min(5200, Math.Max(2800, 2200 + text.Length * 70));
+            _toastTimer.Interval = TimeSpan.FromMilliseconds(ms);
             _toastTimer.Start();
         }
 
@@ -546,7 +550,7 @@ namespace TinyAsr.Wpf
             SetCustom.IsChecked = true;
             _applying = false;
             UpdateCustomKeyUi();
-            ShowToast("请按下要使用的触发键（Esc 取消）");
+            ShowToast("请按下要使用的触发键（键盘按键或鼠标侧键 / 中键，Esc 取消）");
         }
 
         private void CancelTriggerCapture()
@@ -568,7 +572,7 @@ namespace TinyAsr.Wpf
             }
             if (!TriggerService.IsCustomKeyAllowed(vk))
             {
-                ShowToast("该按键不能用作触发键，请按 F1–F24、Insert、Home、End、PageUp/Down、Pause、CapsLock、左 Ctrl/Alt 等，Esc 取消");
+                ShowToast("该按键不能用作触发键，请按 F1–F24、Insert、Home、End、PageUp/Down、Pause、CapsLock、左 Ctrl/Alt，或鼠标侧键 / 中键；Esc 取消");
                 return; // 继续等待下一次按键
             }
             _capturingTrigger = false;
@@ -592,7 +596,7 @@ namespace TinyAsr.Wpf
             BtnCaptureTrigger.Content = _capturingTrigger ? "按下按键…（Esc 取消）" : (has ? "按下新按键…" : "设置按键…");
             if (_capturingTrigger)
             {
-                CaptureHintText.Text = "正在等待按键：请按下想用作触发键的按键；Esc 取消";
+                CaptureHintText.Text = "正在等待按键：请按下键盘按键，或鼠标侧键 / 中键；Esc 或再点按钮取消";
                 CaptureHintText.Foreground = Brush("Brush.AccentText");
             }
             else if (has)

@@ -517,7 +517,7 @@
                                                 <TextBlock Text="按住说话" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Brush.Text}" Margin="7,0,0,0" VerticalAlignment="Center"/>
                                                 <Border Style="{StaticResource BadgeAccent}" Margin="7,0,0,0"><TextBlock Text="可自定义" FontSize="9.5" FontWeight="SemiBold" Foreground="#FFF7F2E8"/></Border>
                                             </StackPanel>
-                                            <TextBlock Text="从 F1–F24、Insert、Home、End、PageUp / PageDown、Pause、CapsLock、左 Ctrl / 左 Alt 等非字符按键里任选一个；按住说话、松开结束，按住期间该键会被拦截。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,3,0,0"/>
+                                            <TextBlock Text="从 F1–F24、Insert、Home、End、PageUp / PageDown、Pause、CapsLock、左 Ctrl / 左 Alt 等非字符键，或鼠标侧键（后退 / 前进）/ 中键里任选一个；按住说话、松开结束，按住期间该键会被拦截。" Style="{StaticResource TxtDim}" FontSize="11" TextWrapping="Wrap" LineHeight="17" Margin="0,3,0,0"/>
                                             <Grid Margin="0,7,0,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
@@ -749,18 +749,24 @@
             </ScrollViewer>
         </Grid>
 
-        <!-- Toast -->
-        <Border x:Name="ToastBorder" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,26,22"
+        <!-- Toast：位于内容区（第 1 行）右下角，长文案自动换行 -->
+        <Border x:Name="ToastBorder" Grid.Row="1" Panel.ZIndex="10" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,26,22" MaxWidth="600"
                 Background="#F51B140E" BorderBrush="#FFFFD866" BorderThickness="2" CornerRadius="0" Padding="12,10,15,12" Visibility="Collapsed" IsHitTestVisible="False">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="0" ShadowDepth="4" Direction="270" Opacity="0.5" Color="#FF000000"/>
             </Border.Effect>
-            <StackPanel Orientation="Horizontal">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
                 <Border Width="4" CornerRadius="0" Background="{StaticResource Brush.Accent}" Margin="0,1,0,1"/>
-                <Path Data="{StaticResource IcoCheck}" Width="13" Height="13" Stretch="Uniform" Stroke="#FFF7F2E8" StrokeThickness="2.2"
+                <Path Grid.Column="1" Data="{StaticResource IcoCheck}" Width="13" Height="13" Stretch="Uniform" Stroke="#FFF7F2E8" StrokeThickness="2.2"
                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="9,0,0,0"/>
-                <TextBlock x:Name="ToastText" Text="" FontSize="12" Foreground="#FFF7F2E8" Margin="7,0,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
+                <TextBlock x:Name="ToastText" Grid.Column="2" Text="" FontSize="12" Foreground="#FFF7F2E8" Margin="7,0,0,0" VerticalAlignment="Center"
+                           TextWrapping="Wrap" LineHeight="18"/>
+            </Grid>
         </Border>
     </Grid>
 </Window>
