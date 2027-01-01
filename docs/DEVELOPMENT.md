@@ -58,14 +58,16 @@ TinyAsr.Wpf/
 │  ├─ MainWindow.xaml(.cs)        主窗口：标题栏、导航、状态、设置/声库/听写页
 │  ├─ MainWindow.Dictation.cs     像素声纹、录音视觉状态、识别提交、记录列表、注入
 │  ├─ MainWindow.Models.cs        声库：模型列表、下载/校验/加载、VAD 管理
+│  ├─ MainWindow.Onboarding.cs    首次使用引导向导、听写页未就绪引导卡片、环境下载编排
 │  ├─ OverlayWindow.xaml(.cs)     悬浮识别条：红石/石头方块、方头声纹、像素聊天气泡
 │  ├─ Models/
 │  │  ├─ AppSettings.cs           用户设置读写（%AppData%\TinyAsrWpf\settings.json）
+│  │  ├─ OnboardingPolicy.cs      首次引导的纯逻辑判断（是否需要准备环境 / 弹向导 / 自动标记）
 │  │  ├─ ModelCatalog.cs          内置模型目录与下载候选地址
 │  │  ├─ ModelDownloader.cs       HTTP 下载、进度、取消、.part 清理
 │  │  └─ ModelStore.cs            模型发现、解压缓存、校验
 │  ├─ Services/
-│  │  ├─ TriggerService.cs        WH_KEYBOARD_LL 全局触发键状态机
+│  │  ├─ TriggerService.cs        WH_KEYBOARD_LL / WH_MOUSE_LL 全局触发键状态机
 │  │  ├─ AudioCapture.cs          winmm waveIn 录音（16 kHz / 单声道 / 16-bit / 640 样本帧）
 │  │  ├─ AsrEngine.cs             tinyasr 会话封装（后台单线程）
 │  │  ├─ TextInjector.cs          剪贴板粘贴 / Unicode 逐字 / 仅复制
@@ -77,7 +79,7 @@ TinyAsr.Wpf/
 │  ├─ Themes/Styles.xaml          像素风资源字典：纹理、配色、图标、控件模板
 │  ├─ app.manifest                DPI 感知（PerMonitorV2）等
 │  └─ TinyAsr.Wpf.csproj          工程文件（SDK 风格，net472，x64）
-├─ tests/EngineSmoke/             控制台自测（engine / inject / download / commit / hud / mic）
+├─ tests/EngineSmoke/             控制台自测（engine / inject / trigger / download / commit / onboarding / hud / mic）
 ├─ scripts/
 │  ├─ capture-window.ps1          用 PrintWindow 抓取主窗口截图
 │  ├─ package-release.ps1         从 Release 构建输出生成免安装 zip 与 .sha256
@@ -209,7 +211,34 @@ TinyAsr.Wpf/
 | `--minimized` | 同上，仅静默启动到托盘 |
 | `--no-elevate` | 跳过程序启动时的自动提权（自动化截图 / 非管理员环境调试用，不写入文档推荐用法） |
 
-### 5.8 模型管理与下载
+### 5.8 首次使用引导（Onboarding）
+
+首次启动引导、听写页未就绪引导卡片与「设置 → 关于 → 重新查看…」共用同一套状态与下载编排，主要实现在 `MainWindow.Onboarding.cs` 与 `Models/OnboardingPolicy.cs`：
+
+- **显示策略（`OnboardingPolicy`，纯静态逻辑便于自测）**
+  - `NeedsSetup(hasModel, hasVad)` = `!hasModel || !hasVad`；`hasModel` 指模型目录里至少有一个已安装的识别模型（内置或本地 `.tzf`/`.tzf.gz`），`hasVad` 指存在 `silero_vad.onnx(.gz)`。
+  - `ShouldShowWizard(hasModel, hasVad, onboardingDone, startMinimized)`：仅非静默启动、`OnboardingDone == false` 且 `NeedsSetup` 时为真。
+  - `ShouldAutoMarkDone(hasModel, hasVad, onboardingDone)`：已有模型 + VAD 且尚未标记的老用户，启动时直接把 `OnboardingDone = true` 写回 `settings.json`，不弹向导。
+  - `AppSettings.OnboardingDone`（bool，默认 `false`）随 `settings.json` 持久化；旧配置缺少该字段时反序列化为 `false`。
+- **触发时机**：`MainWindow_Loaded` 末尾调用 `EvaluateOnboardingOnStartup()`；`ShowMainWindow()`（托盘恢复窗口）末尾调用 `EvaluateOnboardingOnShow()`——静默启动（`--autostart` / `--minimized`）时启动阶段不弹也不标记，等用户从托盘打开窗口时再判断。手动重看由设置页「关于」卡片里的 `BtnReopenOnboarding` 调用 `OpenOnboardingWizard(true)`。
+- **向导覆盖层（`OnboardingOverlay`）**：位于主窗口内容区第 1 行（`Grid.Row="1"`、`Panel.ZIndex="20"`，高于 Toast），深色半透明遮罩 + 居中石头卡片（`Width=700`、`MaxHeight=590`，正文可滚动），不遮挡顶栏的最小化 / 关闭 / 最大化按钮。共 3 步：
+  1. 欢迎：三条用法要点。
+  2. 准备运行环境：11 个内置模型的下拉框（`PixelCombo` 样式；条目带「已安装 / 约 xx MB」标记）、Silero VAD 状态、三选一下载源（与声库页 `ModelSource` 同步）、进度条 / 速度 / 取消 / 错误显示；主按钮按状态显示「一键下载 / 正在下载… / 重试下载 / 下一步」。
+  3. 触发键（四个预设 + 自定义按键设置 / 使用已保存的自定义键）+ 输入方式三选一；修改立即保存并同步到设置页、听写页快捷控制与向导自身。
+- **听写页引导卡片（`SetupGuideCard`）**：位于听写页「目标窗口 / 试听」行下方，`NeedsSetup` 时显示，就绪后隐藏并把空记录区文案恢复为普通提示。按缺失情况显示不同标题 / 说明 / 主按钮：「一键下载（中文模型 + VAD）」「下载 Silero VAD」「下载中文模型 / 下载<语言>模型」；目标模型取 `SelectedModelId` 对应的内置模型，否则 `zh.tzf`。卡片内同样有进度条、速度、取消、错误文本 + 重试，以及「打开声库」。
+  - `LoadCurrentModel` 在没有已安装模型时不再清空 `SelectedModelId`，这样用户在向导里选了语言后跳过、重启后引导卡片仍按该语言提示下载；一旦已有可用模型，仍按原有逻辑回落到第一个已安装模型。
+- **共用下载状态机（`MainWindow.Onboarding.cs`）**：`_setupCts / _setupDownloading / _setupCancelling / _setupOrigin ("wizard" | "card") / _setupModelId / _setupIncludeModel / _setupIncludeVad / _setupTaskLabel / _setupProgress / _setupError`。
+  - `StartSetupDownload(modelId, includeModel, includeVad, origin)` 先检查声库页是否有下载任务（`_downloadCts.Count > 0 || _vadCts != null`），有则只在界面上提示；否则 `RunSetupDownloadAsync` 用 `ModelDownloader.DownloadAsync(..., _settings.ModelSource)` 依次下载缺失的识别模型（`<id>.gz`）与 `silero_vad.onnx.gz`，进度通过 `IProgress<DownloadProgressInfo>` 回到 UI 线程刷新向导与卡片的进度条 / 百分比 / 大小与速度。
+  - 成功后写入 `SelectedModelId`（仅当本次下载了模型）、`RefreshModelUi()`、`UpdateRuntimeUi()`，模型与 VAD 都已安装且引擎空闲时调用 `LoadCurrentModel()`。失败时把 `Exception.Message` 显示在两处界面，按钮变为「重试下载」；取消失抛出 `OperationCanceledException`，`ModelDownloader` 负责删除 `.part` 临时文件。下载中 `_setupCancelling = true` 显示「正在取消…」并禁用取消按钮。
+  - 以此保证同一时间只有一个首次引导下载任务；声库页的 `DownloadModel_Click` / `StartVadDownload` 在 `_setupDownloading` 时也会拒绝新任务并提示。
+  - 关闭向导（跳过 / 关闭按钮）时只取消 `origin == "wizard"` 的下载；关闭主窗口到托盘或退出时（`MainWindow_Closing` / `Cleanup`）取消进行中的 `_setupCts`。
+- **与触发键 / 输入方式的联动**
+  - 触发键捕获用 `_captureFromWizard` 区分来源（设置页 / 向导第 3 步），共用 `BeginTriggerCapture(bool fromWizard)`、`OnTriggerKeyCaptured`、`CancelTriggerCapture`、`UpdateCustomKeyUi`；`SyncTriggerRadios` 同时同步快捷控制、设置页、向导的预设单选项；`SyncInjectRadios` 同时同步三处输入方式单选项；下载源单选在声库页与向导间互相同步并共用 `ModelSource`。
+  - 向导打开期间 `OnTriggerSignalOnUi` 直接忽略全局触发信号、`StartDictation` 会先把主窗口带回前台；打开与关闭时调用 `_trigger.Reset()`，避免残留按住状态或阅读时误触发。打开向导前若设置页正在等待捕获按键，会先静默取消捕获。
+- **样式**：`Themes/Styles.xaml` 新增 `PixelCombo` / `PixelComboItem`（石头按钮底色 + 像素描边下拉 ToggleButton + `PART_Popup` 弹出列表，条目高亮 / 选中为草绿浅色底）。向导与卡片内的分组底色为浅灰 `#FFD0D0D0` / `#FFD9D9D9`，文字沿用卡片深色 `Brush.Text*`，确保深色背景与浅色卡片上的文字对比度。
+- **自测**：`EngineSmoke onboarding` 覆盖 `OnboardingPolicy` 各组合（缺模型 / 缺 VAD / 都缺 / 都有 / 已看过 / 静默启动 / 自动标记）以及 `AppSettings.OnboardingDone` 默认值、旧 JSON 兼容与序列化往返（仅内存，不读写磁盘）。
+
+### 5.9 模型管理与下载
 
 - `ModelCatalog.Known` 内置 11 个官方模型（id / 展示名 / 语言说明 / 大小）。
 - **下载源模式**（`AppSettings.ModelSource` → `ModelCatalog.CandidateUrls(fileName, source)`，模型与 Silero VAD 共用，声库页可切换）：
@@ -243,6 +272,7 @@ TinyAsr.Wpf/
   "AutoStart": false,            // 开机自动启动（登录时；管理员模式下为登录任务，否则为 HKCU Run）
   "RunAsAdmin": true,            // 默认以管理员身份启动；关闭后不再请求提权
   "FilterFillers": true,         // 过滤语气词（嗯/呃/哦…与叠用；单个“啊”保留）
+  "OnboardingDone": false,       // 是否已看过首次使用引导（已有模型 + VAD 的老用户启动时自动置 true）
   "MicrophoneIndex": -1,         // -1 = 跟随系统默认；否则为 waveIn 输入设备索引
   "MicrophoneName": "",          // 选定设备名称（插拔/重排后按名称回找）
   "Threads": 4,                  // 2 | 4 | 6 | 8
@@ -257,7 +287,7 @@ TinyAsr.Wpf/
 
 ## 7. 自测（EngineSmoke）
 
-`tests/EngineSmoke` 是控制台自测程序，覆盖引擎离线识别、文本注入、模型下载/取消、记录统计、悬浮条视觉与麦克风采集：
+`tests/EngineSmoke` 是控制台自测程序，覆盖引擎离线识别、文本注入、触发键、模型下载/取消、记录统计、首次引导逻辑、悬浮条视觉与麦克风采集：
 
 ```powershell
 dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Debug -p:Platform=x64
@@ -277,6 +307,9 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 
 # 4) 识别记录与统计（反射调用提交处理，不弹主窗口）
 & $exe commit
+
+# 4.5) 首次使用引导的纯逻辑与配置兼容（不弹窗口、不读写磁盘）
+& $exe onboarding
 
 # 5) 悬浮识别条视觉（合成电平 / 示例文字驱动真实 OverlayWindow，显示 N 秒）
 & $exe hud listen 5    # 只有红石像素方块麦克风
@@ -318,7 +351,7 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 ## 10. 发布前检查清单
 
 - [ ] `dotnet build` Debug 与 Release 均 0 警告 0 错误
-- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）与 `EngineSmoke commit` 通过
+- [ ] `EngineSmoke engine`（原测试句 + 一段带停顿的长语音）、`EngineSmoke commit` 与 `EngineSmoke onboarding` 通过
 - [ ] 仓库内没有本机个人路径、模型文件、构建产物（`bin/`、`obj/` 已被 `.gitignore` 忽略）
 - [ ] `LICENSE`、`THIRD-PARTY-NOTICES.md`、`README.md`、`docs/` 与 `design/` 截图保持同步
 - [ ] `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致
@@ -336,7 +369,7 @@ $exe = 'tests\EngineSmoke\bin\x64\Debug\net472\EngineSmoke.exe'
 1. `actions/checkout` + `actions/setup-dotnet`（.NET SDK 10.0.x）。运行器已自带 .NET Framework 4.7.2 Targeting Pack；若缺失则用 Chocolatey 安装 `netfx-4.7.2-devpack`。
 2. 校验 `native/tinyasr.dll` 的 SHA-256 与 `native/tinyasr.sha256` 一致，防止随包原生库被替换。
 3. 依次构建主工程 Debug、Release（`-p:Platform=x64`）与 `tests/EngineSmoke` Release。
-4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归，不需要模型与麦克风）。
+4. 运行离线自测 `EngineSmoke.exe commit`（记录与统计回归）与 `EngineSmoke.exe onboarding`（首次引导逻辑与配置兼容），不需要模型与麦克风。
 5. 调用 `scripts/package-release.ps1` 生成 `publish/TinyAsr.Wpf-v<Version>-win-x64.zip` 与同名 `.sha256`，并上传为构建产物 `TinyAsr.Wpf-win-x64`。
 
 **发布任务（release，仅 `v*` 标签）**

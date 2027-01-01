@@ -54,10 +54,12 @@ jobs:
         shell: pwsh
         run: dotnet build tests\EngineSmoke\EngineSmoke.csproj -c Release -p:Platform=x64 --nologo
 
-      - name: Run offline self-test (commit / records)
+      - name: Run offline self-test (commit / records / onboarding)
         shell: pwsh
         run: |
           & tests\EngineSmoke\bin\x64\Release\net472\EngineSmoke.exe commit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & tests\EngineSmoke\bin\x64\Release\net472\EngineSmoke.exe onboarding
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package release zip

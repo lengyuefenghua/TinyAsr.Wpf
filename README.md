@@ -26,6 +26,7 @@
 ## 功能特性
 
 - **按住说话，松开输入**：默认按住右 Ctrl 说话，松开后自动输入到刚才的前台窗口，不用切换窗口、不用复制粘贴。
+- **首次使用引导**：第一次启动自动弹出三步向导——欢迎说明 → 准备运行环境（下拉选择 11 个内置语言模型之一 + Silero VAD，一键下载、下载源可选、进度 / 取消 / 重试）→ 触发键（含自定义键盘键与鼠标侧键）与输入方式；模型或 VAD 缺失时，听写页会常驻「未就绪引导卡片」提供一键下载 / 打开声库 / 进度 / 重试。已经装好模型与 VAD 的老用户自动记为已看过、不弹向导；静默自启动时也不弹，之后可从托盘恢复窗口时再检查；想重看可到「设置 → 关于 → 重新查看…」。
 - **触发键可选（含自定义按键与鼠标侧键）**：右 Ctrl、右 Alt、菜单键、长按空格（阈值 300/350/400/500 ms 可选）四个预设，也可以在「设置 → 触发方式 → 自定义按键」按下想用的按键（键盘 F1–F24、Insert、Home、End、PageUp/PageDown、Pause、ScrollLock、CapsLock、左 Ctrl / 左 Alt / 左 Shift / 右 Shift，或鼠标侧键后退 / 前进、鼠标中键），按住说话、松开结束；触发键会被拦截，不会在目标窗口误触快捷键、弹出菜单或触发浏览器后退/前进。
 - **像素方块风界面**：原创草方块、泥土、石头、白桦木板、红石 / 钻石 / 金锭配色，像素倒角按钮、物品栏页签、开 / 关方块开关与经验条式声纹；所有纹理与图标均由 WPF 矢量 `DrawingBrush` / `Geometry` 及 `System.Drawing` 自绘，不依赖任何外部贴图或字体文件。
 - **悬浮识别条（HUD）**：触发时出现在目标屏幕底部居中，按住时方块为红石红色、松开回到石头灰色；说话时左右各三道方头声纹随音量律动；实时文字显示在像素黑底聊天框中，单行贴近方块、多行向上撑高（最多两行）；不抢焦点、鼠标穿透、不进入 Alt+Tab。
@@ -71,11 +72,11 @@
 
 1. 从 [Releases](https://github.com/lengyuefenghua/TinyAsr.Wpf/releases) 下载压缩包（或按下方[从源码构建](#从源码构建)自行构建）。
 2. 解压后运行 `TinyAsr.Wpf.exe`（请保持 `TinyAsr.Wpf.exe` 与 `tinyasr.dll` 在同一目录）。程序默认请求管理员权限，在 UAC 对话框点「是」即可；如果点「否」，会以标准权限继续运行。
-3. 首次使用打开顶部 **声库**：
-   - 在「语音识别模型」中下载需要的语言包（默认中文普通话 `zh.tzf`）；
-   - 在右侧「Silero VAD」卡片点击 **下载**（运行必需）；
-   - 如果下载很慢或失败，在右侧「下载源」改选 **国内镜像优先**（走 gh-proxy 公益加速节点，失败会自动回退官方源）；
-   - 等右上角状态变为 **就绪**。
+3. 首次启动会自动弹出 **首次使用引导** 三步向导：
+   - 第 1 步了解用法，点「下一步」；
+   - 第 2 步选择识别语言（默认中文普通话 `zh.tzf`，也可选其它内置语言），保持默认下载源或改选「国内镜像优先」，点 **一键下载**，等待模型与 Silero VAD 下载完成；
+   - 第 3 步确认触发键（默认右 Ctrl，也可现场设为右 Alt / 菜单键 / 长按空格 / 自定义键盘键或鼠标侧键 / 中键）与输入方式（默认剪贴板粘贴），点 **完成并开始听写**。
+   - 也可以点「跳过引导」或暂时不下载：听写页会常驻未就绪引导卡片，可随时一键下载、打开声库手动选择语言或从本地文件添加；之后想重看向导，到「设置 → 关于 → 重新查看…」。
 4. 把光标放到目标窗口，**按住右 Ctrl 说话，松开** 即可自动输入。
 
 > 默认输入方式是「剪贴板粘贴」。如果目标窗口以管理员身份运行，请右键以管理员身份运行本程序（Windows UIPI 限制）。
@@ -176,12 +177,13 @@ TinyAsr.Wpf/
 │  ├─ MainWindow.xaml(.cs)       主界面、导航、状态、托盘集成
 │  ├─ MainWindow.Dictation.cs    声纹、录音视觉、识别提交、记录与注入
 │  ├─ MainWindow.Models.cs       声库：模型列表、下载、解压加载、加载状态
+│  ├─ MainWindow.Onboarding.cs   首次使用引导向导、听写页未就绪引导卡片、环境下载编排
 │  ├─ OverlayWindow.xaml(.cs)    悬浮识别条
-│  ├─ Models/                    AppSettings / ModelCatalog / ModelStore / ModelDownloader
+│  ├─ Models/                    AppSettings / OnboardingPolicy / ModelCatalog / ModelStore / ModelDownloader
 │  ├─ Services/                  TriggerService / AudioCapture / AsrEngine / TextInjector / TrayService / StartupService
 │  ├─ Native/                    TinyAsrNative / Win32 P/Invoke
 │  └─ Themes/Styles.xaml         像素方块风样式与控件模板
-├─ tests/EngineSmoke/            控制台自测（engine / inject / download / commit / hud / mic）
+├─ tests/EngineSmoke/            控制台自测（engine / inject / download / commit / onboarding / hud / mic）
 ├─ scripts/                      窗口截图、发布打包脚本（package-release.ps1）、TTS 测试音频
 └─ design/                       当前版本真实界面截图
 ```

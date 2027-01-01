@@ -69,6 +69,10 @@ namespace TinyAsr.Wpf
             {
                 NavModelBadge.Visibility = Visibility.Collapsed;
             }
+
+            // 同步首次引导（第 2 步下拉里的“已安装”标记）与听写页的未就绪引导卡片
+            RefreshOnboardingModelCombo();
+            UpdateSetupGuideCard();
         }
 
         private Border BuildModelRow(ModelInfo m, bool isLast)
@@ -288,6 +292,10 @@ namespace TinyAsr.Wpf
             if (string.Equals(_settings.ModelSource, mode, StringComparison.Ordinal)) return;
             _settings.ModelSource = mode;
             _settings.Save();
+            _applying = true;
+            SetCheckedByTag(new[] { WizardSrcAuto, WizardSrcMirror, WizardSrcOfficial }, mode);
+            _applying = false;
+            if (WizardSourceHintText != null) WizardSourceHintText.Text = SourceHintText(mode);
             string label = mode == ModelCatalog.SourceMirror ? "国内镜像优先（失败回退官方）"
                 : mode == ModelCatalog.SourceOfficial ? "仅 GitHub 官方" : "自动（官方优先，失败用国内镜像）";
             ShowToast("下载源已切换：" + label);
@@ -300,6 +308,11 @@ namespace TinyAsr.Wpf
             var btn = sender as Button;
             var info = btn != null ? btn.Tag as ModelInfo : null;
             if (info == null) return;
+            if (_setupDownloading)
+            {
+                ShowToast("首次引导的下载正在进行，请稍候或先在引导里取消");
+                return;
+            }
             if (_downloadCts.ContainsKey(info.Id)) return;
 
             try { Directory.CreateDirectory(_modelDir); }
@@ -429,6 +442,11 @@ namespace TinyAsr.Wpf
 
         private async void StartVadDownload()
         {
+            if (_setupDownloading)
+            {
+                ShowToast("首次引导的下载正在进行，请稍候或先在引导里取消");
+                return;
+            }
             if (_vadCts != null) return;
             try { Directory.CreateDirectory(_modelDir); }
             catch (Exception ex) { ShowToast("无法创建模型目录：" + ex.Message); return; }
@@ -579,7 +597,9 @@ namespace TinyAsr.Wpf
 
             if (current == null)
             {
-                _settings.SelectedModelId = "";
+                // 没有已安装模型时保留用户在引导里选择的目标语言（如 ja.tzf），
+                // 让听写页引导卡片按该语言提示下载；Normalize 会在为空时回落到 zh.tzf。
+                if (string.IsNullOrWhiteSpace(_settings.SelectedModelId)) _settings.SelectedModelId = ModelCatalog.DefaultModelId;
                 _engine.UnloadModel();
                 UpdateRuntimeUi();
                 return;

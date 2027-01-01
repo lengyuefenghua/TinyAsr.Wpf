@@ -178,6 +178,7 @@ namespace TinyAsr.Wpf
 
             LoadCurrentModel();
             UpdateRuntimeUi();
+            EvaluateOnboardingOnStartup();
         }
 
         private void MainWindow_Closing(object sender, CancelEventArgs e)
@@ -186,6 +187,7 @@ namespace TinyAsr.Wpf
             if (_settings.CloseToTray)
             {
                 e.Cancel = true;
+                if (_setupDownloading) CancelSetupDownload();
                 Hide();
                 _tray.ShowBalloon("随声听写", "已最小化到托盘，右键托盘图标可退出。");
             }
@@ -213,6 +215,7 @@ namespace TinyAsr.Wpf
             try { _meterTimer.Stop(); } catch { }
             foreach (var cts in _downloadCts.Values) { try { cts.Cancel(); } catch { } }
             if (_vadCts != null) { try { _vadCts.Cancel(); } catch { } }
+            if (_setupCts != null) { try { _setupCts.Cancel(); } catch { } }
             try
             {
                 if (_overlay != null)
@@ -246,6 +249,7 @@ namespace TinyAsr.Wpf
             Activate();
             try { Topmost = true; Topmost = false; } catch { }
             Focus();
+            EvaluateOnboardingOnShow();
         }
 
         public void ShowError(string message)
@@ -372,6 +376,7 @@ namespace TinyAsr.Wpf
                 else if (_settings.InjectMethod == "paste") QuickPaste.IsChecked = true;
                 else { QuickKeysym.IsChecked = false; QuickPaste.IsChecked = false; }
                 SetCheckedByTag(new[] { SetKeysym, SetPaste, SetClipboard }, _settings.InjectMethod);
+                SetCheckedByTag(new[] { WizardInjectKeysym, WizardInjectPaste, WizardInjectClipboard }, _settings.InjectMethod);
 
                 QuickTrailingSwitch.IsChecked = _settings.AppendSpace;
                 SetTrailingSwitch.IsChecked = _settings.AppendSpace;
@@ -390,6 +395,7 @@ namespace TinyAsr.Wpf
                 _settings.Threads = threads;
                 SetCheckedByTag(new[] { SetThread2, SetThread4, SetThread6, SetThread8 }, threads.ToString());
                 SetCheckedByTag(new[] { SrcAuto, SrcMirror, SrcOfficial }, _settings.ModelSource);
+                SetCheckedByTag(new[] { WizardSrcAuto, WizardSrcMirror, WizardSrcOfficial }, _settings.ModelSource);
 
                 RebuildMicOptions();
             }
@@ -508,6 +514,7 @@ namespace TinyAsr.Wpf
             if (_capturingTrigger)
             {
                 _capturingTrigger = false;
+                _captureFromWizard = false;
                 _trigger.CancelCapture();
             }
             _settings.Trigger = TriggerService.Normalize(trig);
@@ -525,6 +532,7 @@ namespace TinyAsr.Wpf
             _applying = true;
             SetCheckedByTag(new RadioButton[] { QuickRctrl, QuickRalt, QuickMenu, QuickSpace, QuickCustom }, _settings.Trigger);
             SetCheckedByTag(new[] { SetRctrl, SetRalt, SetMenu, SetSpace, SetCustom }, _settings.Trigger);
+            SetCheckedByTag(new[] { WizardTrigRctrl, WizardTrigRalt, WizardTrigMenu, WizardTrigSpace }, _settings.Trigger);
             _applying = false;
         }
 
@@ -534,21 +542,25 @@ namespace TinyAsr.Wpf
             UpdateCustomKeyUi();
         }
 
-        private void BeginTriggerCapture()
+        private void BeginTriggerCapture(bool fromWizard = false)
         {
             if (_capturingTrigger || !_uiReady) return;
             if (_recordingUi || _engineState == EngineState.Recording || _engineState == EngineState.Loading)
             {
                 ShowToast("录音或加载中不能更改触发键");
-                RevertTriggerRadios();
+                if (!fromWizard) RevertTriggerRadios();
                 return;
             }
             _capturingTrigger = true;
+            _captureFromWizard = fromWizard;
             _trigger.BeginCapture();
             // 捕获期间先勾选「自定义按键」，让用户看清正在设置；取消时会恢复原触发键的选中状态
-            _applying = true;
-            SetCustom.IsChecked = true;
-            _applying = false;
+            if (!fromWizard)
+            {
+                _applying = true;
+                SetCustom.IsChecked = true;
+                _applying = false;
+            }
             UpdateCustomKeyUi();
             ShowToast("请按下要使用的触发键（键盘按键或鼠标侧键 / 中键，Esc 取消）");
         }
@@ -557,6 +569,7 @@ namespace TinyAsr.Wpf
         {
             if (!_capturingTrigger) return;
             _capturingTrigger = false;
+            _captureFromWizard = false;
             _trigger.CancelCapture();
             RevertTriggerRadios();
             ShowToast("已取消自定义触发键");
@@ -576,6 +589,7 @@ namespace TinyAsr.Wpf
                 return; // 继续等待下一次按键
             }
             _capturingTrigger = false;
+            _captureFromWizard = false;
             _trigger.CancelCapture();
             _settings.CustomTriggerVk = vk;
             _settings.Trigger = "custom";
@@ -592,9 +606,11 @@ namespace TinyAsr.Wpf
             int vk = _settings.CustomTriggerVk;
             bool has = TriggerService.IsCustomKeyAllowed(vk);
             string name = has ? TriggerService.KeyDisplayName(vk) : "未设置";
+            bool settingsCapturing = _capturingTrigger && !_captureFromWizard;
+            bool wizardCapturing = _capturingTrigger && _captureFromWizard;
             CustomKeyChipText.Text = name;
-            BtnCaptureTrigger.Content = _capturingTrigger ? "按下按键…（Esc 取消）" : (has ? "按下新按键…" : "设置按键…");
-            if (_capturingTrigger)
+            BtnCaptureTrigger.Content = settingsCapturing ? "按下按键…（Esc 取消）" : (has ? "按下新按键…" : "设置按键…");
+            if (settingsCapturing)
             {
                 CaptureHintText.Text = "正在等待按键：请按下键盘按键，或鼠标侧键 / 中键；Esc 或再点按钮取消";
                 CaptureHintText.Foreground = Brush("Brush.AccentText");
@@ -608,6 +624,39 @@ namespace TinyAsr.Wpf
             {
                 CaptureHintText.Text = "尚未设置自定义按键：点左侧按钮后按下想用的按键。";
                 CaptureHintText.Foreground = Brush("Brush.TextDim");
+            }
+
+            // 首次引导第 3 步里的同一套自定义按键状态
+            if (WizardCustomKeyChipText == null || BtnWizardCapture == null || WizardCaptureHintText == null) return;
+            bool customActive = has && _settings.Trigger == "custom";
+            WizardCustomKeyChipText.Text = name;
+            BtnWizardCapture.Content = wizardCapturing ? "按下按键…（Esc 取消）" : (has ? "按下新按键…" : "设置按键…");
+            BtnWizardCapture.IsEnabled = !settingsCapturing;
+            if (BtnWizardUseCustom != null)
+            {
+                BtnWizardUseCustom.Visibility = (has && !customActive && !wizardCapturing) ? Visibility.Visible : Visibility.Collapsed;
+                BtnWizardUseCustom.IsEnabled = has && !wizardCapturing;
+            }
+            if (WizardCustomActiveBadge != null) WizardCustomActiveBadge.Visibility = customActive ? Visibility.Visible : Visibility.Collapsed;
+            if (wizardCapturing)
+            {
+                WizardCaptureHintText.Text = "正在等待按键：请按下想用的键盘按键，或鼠标侧键 / 中键；Esc 或再点按钮取消。";
+                WizardCaptureHintText.Foreground = Brush("Brush.AccentText");
+            }
+            else if (customActive)
+            {
+                WizardCaptureHintText.Text = "当前自定义触发键：" + name + "。按住说话，松开结束；按住期间该键会被拦截。";
+                WizardCaptureHintText.Foreground = Brush("Brush.TextDim");
+            }
+            else if (has)
+            {
+                WizardCaptureHintText.Text = "已保存自定义键 " + name + "；点「使用此键」切换为自定义触发，或按新按键替换它。";
+                WizardCaptureHintText.Foreground = Brush("Brush.TextDim");
+            }
+            else
+            {
+                WizardCaptureHintText.Text = "支持 F1–F24、Insert / Home / End / PageUp / PageDown、左 Ctrl / Alt / Shift 等非字符键，以及鼠标侧键 / 中键。";
+                WizardCaptureHintText.Foreground = Brush("Brush.TextDim");
             }
         }
 
@@ -643,9 +692,7 @@ namespace TinyAsr.Wpf
             var rb = sender as RadioButton;
             if (rb == null) return;
             _settings.InjectMethod = rb.Tag as string ?? "paste";
-            _applying = true;
-            SetCheckedByTag(new[] { SetKeysym, SetPaste, SetClipboard }, _settings.InjectMethod);
-            _applying = false;
+            SyncInjectRadios(_settings.InjectMethod);
             SaveSettings();
         }
 
@@ -655,12 +702,21 @@ namespace TinyAsr.Wpf
             var rb = sender as RadioButton;
             if (rb == null) return;
             _settings.InjectMethod = rb.Tag as string ?? "paste";
-            _applying = true;
-            if (_settings.InjectMethod == "keysym") QuickKeysym.IsChecked = true;
-            else if (_settings.InjectMethod == "paste") QuickPaste.IsChecked = true;
-            else { QuickKeysym.IsChecked = false; QuickPaste.IsChecked = false; }
-            _applying = false;
+            SyncInjectRadios(_settings.InjectMethod);
             SaveSettings();
+        }
+
+        /// <summary>把输入方式同步到听写页快捷控制、设置页与首次引导第 3 步（调用方保证不在 _applying 状态）。</summary>
+        private void SyncInjectRadios(string method)
+        {
+            bool prev = _applying;
+            _applying = true;
+            if (method == "keysym") QuickKeysym.IsChecked = true;
+            else if (method == "paste") QuickPaste.IsChecked = true;
+            else { QuickKeysym.IsChecked = false; QuickPaste.IsChecked = false; }
+            SetCheckedByTag(new[] { SetKeysym, SetPaste, SetClipboard }, method);
+            SetCheckedByTag(new[] { WizardInjectKeysym, WizardInjectPaste, WizardInjectClipboard }, method);
+            _applying = prev;
         }
 
         private void Toggle_Changed(object sender, RoutedEventArgs e)
@@ -1132,6 +1188,8 @@ namespace TinyAsr.Wpf
 
         private void OnTriggerSignalOnUi(TriggerSignal signal)
         {
+            // 首次引导打开期间不响应全局触发（避免阅读或设置触发键时误开始听写）；关闭时已 Reset
+            if (IsOnboardingVisible) return;
             switch (signal)
             {
                 case TriggerSignal.Start:
@@ -1157,6 +1215,11 @@ namespace TinyAsr.Wpf
 
         private void StartDictation(bool test)
         {
+            if (IsOnboardingVisible)
+            {
+                ShowMainWindow();
+                return;
+            }
             if (_engineState == EngineState.Loading)
             {
                 ShowToast("模型还在加载中，请稍候…");

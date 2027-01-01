@@ -23,7 +23,55 @@ namespace EngineSmoke
             if (mode == "download") return TestDownload();
             if (mode == "hud") return TestHud(args.Length > 1 ? args[1] : "speak", args.Length > 2 ? int.Parse(args[2]) : 8);
             if (mode == "commit") return TestCommit();
+            if (mode == "onboarding") return TestOnboarding();
             return TestEngine(args.Length > 1 ? args[1] : "scripts\\tts-test.wav");
+        }
+
+        // 首次使用引导的纯逻辑与配置兼容回归（不涉及界面、不读写磁盘）
+        private static int TestOnboarding()
+        {
+            bool setupOk = OnboardingPolicy.NeedsSetup(false, false)
+                && OnboardingPolicy.NeedsSetup(true, false)
+                && OnboardingPolicy.NeedsSetup(false, true)
+                && !OnboardingPolicy.NeedsSetup(true, true);
+            bool wizardOk = OnboardingPolicy.ShouldShowWizard(false, false, false, false)
+                && OnboardingPolicy.ShouldShowWizard(true, false, false, false)
+                && OnboardingPolicy.ShouldShowWizard(false, true, false, false)
+                && !OnboardingPolicy.ShouldShowWizard(true, true, false, false)
+                && !OnboardingPolicy.ShouldShowWizard(false, false, true, false)
+                && !OnboardingPolicy.ShouldShowWizard(false, false, false, true);
+            bool markOk = OnboardingPolicy.ShouldAutoMarkDone(true, true, false)
+                && !OnboardingPolicy.ShouldAutoMarkDone(true, true, true)
+                && !OnboardingPolicy.ShouldAutoMarkDone(true, false, false)
+                && !OnboardingPolicy.ShouldAutoMarkDone(false, true, false)
+                && !OnboardingPolicy.ShouldAutoMarkDone(false, false, false);
+            Console.WriteLine("[onboarding] policy needsSetup=" + setupOk + " wizard=" + wizardOk + " autoMarkDone=" + markOk);
+
+            bool defaultsOk = false, oldCompatOk = false, roundTripOk = false;
+            try
+            {
+                var ser = new System.Web.Script.Serialization.JavaScriptSerializer();
+                defaultsOk = new AppSettings().OnboardingDone == false;
+
+                // 旧版 settings.json 没有 OnboardingDone 字段：应回落为 false，其余字段保持
+                var old = ser.Deserialize<AppSettings>("{\"Trigger\":\"custom\",\"CustomTriggerVk\":160}");
+                oldCompatOk = old != null && old.OnboardingDone == false && old.Trigger == "custom" && old.CustomTriggerVk == 160;
+
+                // 新字段序列化 / 反序列化往返
+                var s = new AppSettings { OnboardingDone = true };
+                string json = ser.Serialize(s);
+                var back = ser.Deserialize<AppSettings>(json);
+                roundTripOk = back != null && back.OnboardingDone == true && json.IndexOf("OnboardingDone", StringComparison.Ordinal) >= 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[onboarding] settings FAILED: " + ex.Message);
+            }
+            Console.WriteLine("[onboarding] settings defaults=" + defaultsOk + " oldCompat=" + oldCompatOk + " roundTrip=" + roundTripOk);
+
+            bool ok = setupOk && wizardOk && markOk && defaultsOk && oldCompatOk && roundTripOk;
+            Console.WriteLine("[onboarding] " + (ok ? "PASS" : "FAIL"));
+            return ok ? 0 : 3;
         }
 
         // 识别记录（稿纸时间线）与统计的回归：通过反射调用 MainWindow.Engine_CommitReceived，不弹主窗口
